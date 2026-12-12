@@ -211,3 +211,19 @@ def test_layer_band_manager() -> None:
     assert not mgr.can_escalate
     with pytest.raises(RuntimeError):
         mgr.escalate(step=2000)
+
+
+def test_tail_projector_idempotent_and_orthogonal() -> None:
+    from scripts.run_homeostasis_sleep import TailProjector
+
+    cov = _make_psd_cov(32, seed=42)
+    diag = EigenspaceDiagnostics(cov)
+    proj = TailProjector(cov, tail_frac=0.50)
+
+    m = torch.randn(16, 32, generator=torch.Generator().manual_seed(43))
+    m_tail = proj.project(m)
+    # Idempotence: Pi(Pi(M)) == Pi(M)
+    assert torch.allclose(proj.project(m_tail), m_tail, atol=1e-5)
+    # Orthogonal to top-50% eigenspace of C_0
+    assert float((m_tail @ diag.u_top50).abs().max().item()) < 1e-5
+

@@ -116,3 +116,30 @@ Both Doctor Sleep mechanisms replicate cleanly on Gemma-2-2B's GeGLU architectur
 - **Damped downdating trade-off:** All three $\alpha$ values achieve zero guard skips and substantially outperform `no_eviction`, with **`α = 0.75`** hitting the optimal operating point—matching `α = 1.0` fluency (`17.09` vs. `17.03` WT2) and achieving the highest active-window recall (`87.1%`) while keeping the Sherman–Morrison denominator **1,000× further from singularity** (`min_denom = 0.250` vs. `0.00023`).
 
 *Logs:* [no_eviction](results/part4_gemma_rep/no_eviction_B2500_seed42.json), [lru_active_a0.5](results/part4_gemma_rep/lru_active_a0.5_B2500_seed42.json), [lru_active_a0.75](results/part4_gemma_rep/lru_active_a0.75_B2500_seed42.json), [lru_active_a1.0](results/part4_gemma_rep/lru_active_a1.0_B2500_seed42.json), [routed_neurogenesis](results/part4_gemma_rep/routed_neurogenesis_B2500_seed42.json)
+
+---
+
+## Part 5 (Extension): Noisy Sleep & Synaptic Homeostasis — Memory-Free Active Forgetting
+
+**Question:** Can we eliminate Part 2's `107.4 MB` per-fact rank-1 trace bank entirely—achieving $O(1)$ / zero-memory active forgetting—by injecting structured noise or exponential downscaling into the bottom-50% low-variance tail of $C_0$ during Sleep (Tononi & Cirelli's *Synaptic Homeostasis Hypothesis*)?
+
+![Part 5 Synaptic Homeostasis](figures/fig5_homeostasis.png)
+
+### Quantitative Comparison (`Llama-3.2-3B`, `L=5`, `K = 1,000`, `B = 2,500`)
+
+| Condition | Trace Memory | WT2 PPL | C4 PPL | KL vs. Base | ARC-Easy | Active Window (`K=1k`) | Old50 / New50 | $\|\Delta W\|_F / \|W_0\|_F$ |
+|---|---|---:|---:|---:|---:|---:|---|---:|
+| `lru_precond_only` (Part 2) | 0 MB | 19.37 | 21.25 | 0.532 | 61.0% | — | `82% / 100%` | — |
+| `lru_active_trace` (Part 2) | 107.4 MB | 12.88 | 14.76 | 0.142 | 65.0% | — | `62% / 96%` | — |
+| `isotropic_noise_sleep` | 0 MB | 18.38 | 21.09 | 0.507 | 63.5% | 94.3% | `88% / 98%` | 1.119 (grows) |
+| `tail_noise_sleep` | 0 MB | 19.25 | 21.18 | 0.553 | 62.5% | 93.6% | `84% / 100%` | 1.125 (grows) |
+| **`tail_shrinkage_full_weight`** ($W \leftarrow W - 0.20 W \Pi_{\text{tail}}$) | **0 MB (no $W_0$)** | **13.25** | **15.16** | **0.197** | **66.0%** | **89.4%** | **`78% / 98%`** | **0.804 (saturates)** |
+| **`tail_shrinkage_sleep`** ($\Delta W \leftarrow \Delta W - 0.20 \Delta W \Pi_{\text{tail}}$) | **$O(1)$ (0 traces)** | **12.23** | **13.69** | **0.082** | **70.0%** | **84.9%** | **`70% / 98%`** | **0.514 (fixed point!)** |
+
+### Write-Up & Interpretation
+The geometric prediction separates **noise** from **contractive downscaling** cleanly:
+- **Pure noise fails to flatten the floor:** Both `isotropic_noise_sleep` (`WT2 18.38`) and `tail_noise_sleep` (`WT2 19.25`) diverge in relative delta norm (`0.344 → 1.125`) and match `lru_precond_only` (`19.37`) because zero-mean noise increases $\mathbb{E}[\|\Delta W\|_F^2]$ rather than contracting it.
+- **Tail-projected synaptic downscaling beats `lru_active_trace` with zero per-fact traces:** `tail_shrinkage_sleep` ($\gamma = 0.20$ per Sleep cycle) converges asymptotically to a fixed-point weight norm (`0.277 → 0.502 → 0.513 → 0.514`), holding **`WT2 = 12.23`** (vs. `12.88` for `lru_active_trace`), **`KL = 0.082`** (nearly 2× lower!), **`ARC-Easy = 70.0%`** (`-1.0 pt` from base vs. `-6.0 pts` for `lru_active_trace`), and **`84.9%`** active-window recall.
+- **Strictly zero-memory homeostasis (`tail_shrinkage_full_weight`):** Even shrinking the live weights $W$ directly in the bottom-50% tail of $C_0$—without storing *either* $W_0$ or any per-fact traces—achieves **`WT2 = 13.25`**, **`ARC-Easy = 66.0%`**, and **`89.4%`** active-window recall.
+
+*Logs:* [isotropic_noise](results/part5_homeostasis/isotropic_noise_sleep_n0.015_B2500_seed42.json), [tail_noise](results/part5_homeostasis/tail_noise_sleep_n0.015_B2500_seed42.json), [tail_shrinkage_sleep](results/part5_homeostasis/tail_shrinkage_sleep_g0.2_B2500_seed42.json), [tail_shrinkage_full_weight](results/part5_homeostasis/tail_shrinkage_full_weight_g0.2_B2500_seed42.json)

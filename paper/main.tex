@@ -1,0 +1,386 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs,graphicx}
+\usepackage[round,authoryear]{natbib}
+\usepackage{xcolor}
+\usepackage{hyperref}
+
+\newtheorem{proposition}{Proposition}
+\newcommand{\wt}{WikiText-2}
+\newcommand{\downproj}{\texttt{mlp.down\_proj}}
+\newcommand{\kl}{D_{\mathrm{KL}}(p_0\Vert p_t)}
+\newcommand{\repofigure}[1]{%
+  \IfFileExists{../figures/#1.pdf}{%
+    \includegraphics[width=\linewidth]{../figures/#1.pdf}%
+  }{%
+    \IfFileExists{figures/#1.pdf}{%
+      \includegraphics[width=\linewidth]{figures/#1.pdf}%
+    }{%
+      \fbox{\parbox{0.92\linewidth}{\centering
+        Figure unavailable. Generate the repository figures with
+        \texttt{uv run python scripts/make\_figures.py}.}}%
+    }%
+  }%
+}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=blue!60!black,
+  urlcolor=blue!60!black,
+  pdftitle={Doctor Sleep: Edit Expiry and Capacity-Gated Expansion in Continual Knowledge Editing},
+  pdfauthor={Ricky Bacon}
+}
+\urlstyle{same}
+
+\title{\textbf{Doctor Sleep: Edit Expiry and Capacity-Gated Expansion in Continual Knowledge Editing}}
+\author{Ricky Bacon \\ Independent Researcher \\ \href{mailto:rbacon@ryoshu.com}{\texttt{rbacon@ryoshu.com}}}
+\date{Working draft, December 12, 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Continual knowledge editing requires deciding which updates a language model should keep when thousands of edits accumulate. We extend Geometric Wake--Sleep, which alternates inverse-covariance-conditioned factual edits with periodic self-supervised recovery, to two settings. In the first, edits expire after a fixed number of subsequent writes. In the second, a drift threshold can trigger additional storage for earlier edits.
+
+On a single 4,000-edit Llama-3.2-3B stream, covariance downdating with a 1,000-edit window held the normalized Wake spectral ratio near 1.27 while post-Sleep \wt{} perplexity rose to 25.63. Subtracting the original rank-one weight updates at eviction held perplexity near 12.87. Recall of the first 50 expired facts dropped to 22\% at the first eviction checkpoint and rebounded to 44\% by 4,000 edits. Recall over the active window ended at 80.3\%. Fluency recovery and restoration of behavior on expired prompts therefore diverged over the same run.
+
+At 2,500 edits, shrinking the low-variance component of the accumulated weight change without storing individual weight updates yielded 12.23 perplexity, compared with 12.88 for trace subtraction. It retained 84.9\% of active facts and recalled 56\% of the first 50 expired facts, compared with 44\% stale recall for trace subtraction. Matched isotropic and tail-projected noise showed little benefit at the tested scale.
+
+When expiry is undesirable, we freeze the accumulated weight change as a low-rank adapter and route prompts to it using stored activation keys. On Llama, threshold-triggered expansion used three frozen adapters plus one active buffer and ended at 11.78 perplexity against an unedited baseline of 11.27. Recall ranged from 68\% to 94\% across five sampled cohorts. Gemma-2-2B showed a similar fluency benefit through 2,500 edits with the same thresholds. The experiments show how conditioning of future writes, general fluency, and retention of earlier edits can diverge.
+\end{abstract}
+
+\section{Introduction and Research Questions}
+
+A factual edit can improve one answer while changing the model's behavior elsewhere. This interference becomes consequential when updates accumulate across a long stream \citep{gupta2024forgetting}. Geometric Wake--Sleep \citep{bacon2026geometric} alternates targeted writing (\emph{Wake}) with language-model training on unlabeled text (\emph{Sleep}). That work showed that Sleep can compensate for functional drift while retaining much of the edited knowledge. It also used covariance downdating to make an obsolete constraint easier to overwrite when a conflicting edit arrives. These results motivate a distinct setting in which an edit reaches the end of its useful life and no replacement arrives.
+
+Expiry raises two questions about the same edit. Does removing its contribution to the preconditioner restore room for later writes? Does removing its weight update restore the model's behavior on that prompt? A rolling window makes these questions experimentally separable. For streams in which old edits should remain accessible, we ask whether an unlabeled drift signal can guide when to freeze and route older edits.
+
+\begin{description}
+  \item[RQ1 (Dense drift).] How does the post-Sleep trajectory change when the same stream edits five versus ten MLP down-projections?
+  \item[RQ2 (Expiry).] At a fixed active-window size, what changes when covariance downdating is paired with subtraction of the stored weight update?
+  \item[RQ3 (Expansion).] How do threshold-triggered routed adapters compare with disjoint layer bands and a fixed expansion schedule? Which findings carry over to Gemma-2-2B?
+  \item[RQ4 (Trace-free fluency recovery).] How do noise and tail shrinkage affect fluency, active recall, and stale recall when the editor omits stored per-edit weight updates?
+\end{description}
+
+\paragraph{Related work.}
+ROME and MEMIT establish direct MLP weight editing via stored associations \citep{meng2022rome,meng2023memit}. AlphaEdit constrains writes to a preservation null space, RLSEdit uses an online least-squares objective with soft preservation, and GEdit protects a low-rank activation subspace \citep{fang2025alphaedit,wang2026rlsedit,liu2026gedit}. These methods motivate the choice of editing geometry and long-stream baselines. The main comparison here holds the editor fixed and changes what the system removes when an edit expires. Weight-update subtraction has a direct precedent in task-vector negation \citep{ilharco2023task}. We apply it to individual expiring writes in a continuing stream and measure both prompt-level restoration and collateral effects on active edits.
+
+Retrieval-based editors include GRACE \citep{hartvigsen2023grace} and SERAC \citep{mitchell2022serac}. WISE routes inputs to a separate weight memory \citep{wang2024wise}. Our expansion experiment routes to an adapter obtained by truncating the SVD of a block's accumulated dense weight change. We compare preset expansion with a trigger based on general-text drift and the geometry of incoming updates. Sleep-inspired consolidation with model growth has also been studied using replay, distillation, and synthetic dreaming \citep{behrouz2026sleep}. We inherit our unlabeled C4 recovery protocol from the Geometric Wake--Sleep lineage \citep{bacon2026plato,bacon2026geometric}.
+
+\section{Method}
+
+\subsection{Wake: Covariance-Conditioned Rank-One Editing}
+
+The target matrices are the transformer MLP down-projections $W^{(\ell)}$. Let $k$ be the input activation to a target projection. For each layer, we estimate the uncentered second moment $C_0^{(\ell)}=\mathbb{E}[kk^\top]$ on approximately 10,000 \wt{} training tokens \citep{merity2017wikitext}. Dropping layer superscripts, define $\bar c=\operatorname{tr}(C_0)/d_{\mathrm{in}}$ and initialize
+\begin{equation}
+  P_0=\bigl(C_0+0.1\max(\bar c,10^{-6})I\bigr)^{-1}.
+\end{equation}
+For each CounterFact prompt, a new rank-one LoRA update \citep{hu2022lora} minimizes cross-entropy on the first token of the reference answer. We use $a_t\sim\mathcal{N}(0,0.01^2 I)$ and $b_t=0$ at initialization, and five Adam steps at learning rate $5\times 10^{-3}$. Writing $a_t$ as a column vector, the layer update has the form
+\begin{equation}
+  \Delta W_t=b_t a_t^\top \widetilde{P}_{t-1},\qquad
+  \widetilde{P}_{t-1}=\frac{P_{t-1}}{\operatorname{tr}(P_{t-1})/d_{\mathrm{in}}}.
+\end{equation}
+The merge caps the Frobenius norm of the proposed update at 3\% of the current layer weight norm. Adapters and the normalized preconditioner used in training are float32. The model weights, including merged updates, are bfloat16.
+
+We capture the activation at the last subject token during the first Wake forward pass. After the merge, this key adds $w k_t k_t^\top$ to the inverse preconditioner, with $w=0.05$. The float64 Sherman--Morrison update runs on the CPU \citep{sherman1950inverse}. At a checkpoint, we summarize the Wake updates since the previous checkpoint by the layer- and edit-averaged ratio
+\begin{equation}
+  R_C(D)=\frac{\operatorname{tr}(D C_0 D^\top)}
+                  {\bar c\lVert D\rVert_F^2}.
+  \label{eq:spectral}
+\end{equation}
+The numerator equals the expected squared local output perturbation on reference activations. We divide the block average by the first block average to obtain $R_{C,\mathrm{rel}}$. Routed and disjoint-layer conditions reinitialize that normalization within each new tier or band. The ratio summarizes the directions of incoming updates relative to $C_0$. We evaluate current recall separately on factual prompts.
+
+\subsection{Sleep: Periodic Language-Model Recovery}
+
+Every 250 edits we train fresh rank-eight LoRA adapters with 50 AdamW steps at $2\times10^{-4}$ on unlabeled C4 chunks \citep{raffel2020t5}. Sleep uses ordinary next-token prediction and merges the resulting deltas into the same layers. It leaves the preconditioner unchanged. The training inputs come from the C4 recovery split. No saved CounterFact prompt is inserted as factual rehearsal.
+
+\subsection{Expiry: Removing a Constraint and Subtracting a Weight Update}
+
+The active window contains the $K=1{,}000$ most recent writes. The implementation evicts the oldest write IDs in batches at Sleep boundaries, so the first eviction occurs at $B=1{,}250$. The policy uses write order. Test queries do not refresh an edit's position.
+
+For a stored key $k_i$ with current weight $w_i$ in the inverse-preconditioner sum, removing a fraction $\alpha$ gives
+\begin{equation}
+  P' = P + \frac{\alpha w_i}{d_\alpha} (Pk_i)(Pk_i)^\top,\qquad
+  d_\alpha=1-\alpha w_i k_i^\top Pk_i.
+  \label{eq:downdate}
+\end{equation}
+The update proceeds only when $d_\alpha>10^{-6}$. We coordinate the same expired write IDs across layers using the keys originally added in those layers. Full successful downdating removes the key record. Damping retains residual weight $(1-\alpha)w_i$. The FIFO retirement schedule attempts each write once, so damped runs may preserve residual constraints outside the nominal window.
+
+\begin{proposition}[Immediate separation of constraint and model state]
+When $P$ is used only by the Wake optimizer, a downdate of $P$ alone leaves the current next-token distribution unchanged for every input.
+\end{proposition}
+\begin{proof}
+The inference computation reads the current model weights $W$. A downdate changes $P$ while keeping $W$ fixed, so evaluation at that instant computes the same logits. Subsequent optimization can use the modified $P$ and produce a different weight trajectory.
+\end{proof}
+
+The \emph{preconditioner-only} condition applies Eq.~\eqref{eq:downdate} and then Sleep. The \emph{trace subtraction} condition additionally stores the FP16 factors of each clipped Wake update, reconstructs expired deltas in float32, and subtracts their sum from the current weights before Sleep. We subtract the full recorded delta in all reported trace runs. The stored factors approximate the original write because the factors and model weights are rounded separately. Later Wake updates, their keys, and Sleep recovery can depend on the expired write. Subtracting its original delta therefore changes the current model without reconstructing the counterfactual training trajectory that omitted it.
+
+\subsection{Expansion: Frozen Low-Rank Adapters and Key Routing}
+
+The routed model maintains one dense active buffer. After every Sleep checkpoint, the controller tests whether at least 500 edits have accumulated in that buffer and whether $\kl\geq 0.22$ or $R_{C,\mathrm{rel}}\geq 1.22$. The implementation tests KL first. On a trigger before the final edit, it compresses each accumulated layer delta $W-W_0$ to rank 256 by truncated SVD, stores the factors in FP16, and restores the edited weights and preconditioners to their reference states. The frozen delta includes both Wake and Sleep updates from its block. Frozen adapters are disabled during new Wake and Sleep training.
+
+During evaluation, the router compares normalized token activations at the first edited layer to the stored last-subject-token keys of each frozen block. A sequence receives the adapter with the largest token-to-key cosine if the score reaches 0.85. Otherwise it uses the base model and current dense buffer. At most one frozen adapter is applied, in addition to the dense buffer, during a forward pass. Key-bank storage and the cost of exhaustive cosine comparison increase with the number of frozen edits.
+
+Two controls separate the architecture and timing choices. Disjoint band escalation advances from layers 6--10 to 11--15, 16--20, and 21--25 while leaving earlier bands merged into the model. Its KL trigger uses drift since the current band began. Fixed-schedule routing uses the same adapter compression and retrieval rule as threshold-triggered routing and freezes the buffer after each 500-edit block, except at the final checkpoint.
+
+\subsection{Noise and Tail Shrinkage Without Stored Weight Traces}
+
+Let $\Pi=UU^\top$ project onto the bottom half of the layer's reference second-moment spectrum, with the columns of $U$ the corresponding orthonormal eigenvectors of $C_0$. After any scheduled downdate and before each C4 Sleep pass, we apply one of four interventions. The two noise arms add a Gaussian draw $Z$ or its projection $Z\Pi$, rescaled per layer to 1.5\% of the current weight Frobenius norm. The shrinkage arms subtract a projection of the accumulated delta or of the current weights:
+\begin{align}
+  W &\leftarrow W - \gamma (W-W_0)\Pi
+    && \text{(delta shrinkage)}, \\
+  W &\leftarrow W - \gamma W\Pi
+    && \text{(full-weight shrinkage)}.
+\end{align}
+Both use $\gamma=0.20$. The intervention acts on the tail of its input matrix, independent of which facts are due to expire. Synaptic downscaling motivates this form of intervention \citep{tononi2014sleep}. The runner keeps the usual downdating keys, the tail bases, and the reference snapshot for reset and diagnostics. Only the delta-shrinkage update reads the reference snapshot.
+
+\section{Experimental Results}
+
+\paragraph{Protocol and metrics.}
+We use Llama-3.2-3B and Gemma-2-2B with seed 42. Within a model, conditions use the same seeded order of CounterFact facts screened for low baseline recall \citep{meng2022rome}. The objective teaches the first token of the dataset's reference answer. \emph{Recall} is greedy top-one match for that token on the canonical prompt. Active-window recall covers the most recent 1,000 facts at selected checkpoints. The expiry audit follows the first 50 writes and records their edited-target recall, agreement with each unedited top prediction, and mean prompt-level KL from the unedited distribution.
+
+We measure perplexity on held-out \wt{} and C4. On the \wt{} split we also measure $\kl$, and we evaluate accuracy on 200 ARC-Easy questions \citep{clark2018arc}. We report loss of canonical recall on 100 initially recalled regression facts. Measurements are post-Sleep unless otherwise specified. Comparisons use single trajectories per condition. Cohort means summarize prompts sampled at different positions within one stream.
+
+\subsection{RQ1: Dense Drift Under Simultaneous Editing}
+
+At 4,000 edits, editing five layers (6--10) yielded 34.14 \wt{} perplexity, 1.193 clean-text KL, and 46.0\% ARC-Easy accuracy. Editing ten layers (4--13) yielded 140.94 perplexity, 2.637 KL, and 41.0\% ARC-Easy. The unedited model scored 11.27 perplexity and 71.0\% ARC-Easy. Relative Wake spectral ratios ended at 2.28 and 2.22 in the five- and ten-layer runs. The per-layer ratio can therefore track similarly in two conditions with substantially different functional drift.
+
+In the five-layer trajectory, clean-text KL reached 0.216 at 1,000 edits and $R_{C,\mathrm{rel}}$ was 1.18. These measurements and the following checkpoint motivate the candidate trigger thresholds. The layer count contrast changes the distribution of edited layer positions and the number of simultaneous updates. It establishes a configuration-dependent result for this stream. Independent variation of depth, layer count, and update budget is needed to estimate how capacity scales.
+
+\begin{figure}[!htbp]
+  \centering
+  \repofigure{fig1_saturation_laws}
+  \caption{Dense editing on Llama-3.2-3B, seed 42. Perplexity and KL are measured after Sleep. Old50 is canonical recall on the first 50 edits. The dotted KL line marks the threshold tested in the expansion experiment.}
+  \label{fig:dense}
+\end{figure}
+
+\subsection{RQ2: Constraint Downdating and Trace Subtraction Diverge}
+
+Both eviction conditions applied full downdating across five layers, with 15,000 successful layer-level operations and zero recorded guard skips per condition. Their final incoming Wake ratios were close ($1.269$ and $1.254$). Their fluency trajectories diverged after the first eviction. Across the 12 checkpoints from 1,250 to 4,000 edits, trace subtraction produced mean \wt{} perplexity 12.86 with checkpoint standard deviation 0.10. The least-squares slopes were approximately $+1.04$ perplexity per 250 edits for downdating alone and $+0.005$ with subtraction. Table~\ref{tab:expiry} reports the endpoint and the expired cohort.
+
+\begin{table}[!htbp]
+  \centering
+  \small
+  \setlength{\tabcolsep}{5.6pt}
+  \begin{tabular}{lrrrrrr}
+    \toprule
+    Condition & WT2 PPL & KL & ARC & Active & Expired & Base top-1 \\
+    \midrule
+    No eviction & 34.14 & 1.193 & 46.0\% & --- & --- & --- \\
+    Downdate only & 25.63 & 0.848 & 50.5\% & 96.0\% & 64\% & 0\% \\
+    Downdate + subtract & 12.87 & 0.154 & 60.5\% & 80.3\% & 44\% & 2\% \\
+    \bottomrule
+  \end{tabular}
+  \caption{Llama at 4,000 edits. Active is full-window recall. Expired and Base top-1 refer to the first 50 writes after expiry. The no-eviction control is the five-layer run from RQ1.}
+  \label{tab:expiry}
+\end{table}
+
+At 1,250 edits, the expired-target recall was 74\% after downdating and 22\% after downdating plus subtraction, before either condition took its C4 Sleep steps. After Sleep those rates were 72\% and 22\%. Both conditions had recalled 76\% of the cohort at 1,000 edits, when it remained active. Prompt-level KL after the first eviction was 15.43 under downdating alone and 2.15 with subtraction. These measurements locate the immediate difference before recovery training. By 4,000 edits, the subtraction run's expired-target recall had returned to 44\% and prompt-level KL had risen to 9.92, even though general-text KL remained 0.154.
+
+The original study plan set a slope gate of at most $+0.10$ perplexity per 250 edits, a final active-window recall gate of at least 85\%, and a final stale recall gate below 20\%. Trace subtraction met the fluency slope gate and missed both recall gates. ARC-Easy also fell 6.5 percentage points from the 1,000-edit checkpoint, exceeding the planned three-point drift tolerance. Fluency provides an incomplete readout of both expiry and retention.
+
+\begin{figure}[!htbp]
+  \centering
+  \repofigure{fig2_lru_extinction}
+  \caption{General metrics for the Llama rolling-window ablation. The 1,000-edit marker denotes window capacity. The first batch of expirations is processed at 1,250 edits. The expired-prompt audit is reported in Tables~\ref{tab:expiry} and~\ref{tab:expiry-checkpoints}.}
+  \label{fig:expiry}
+\end{figure}
+
+\subsection{RQ3: Expansion in Llama and Transfer to Gemma}
+
+\paragraph{Llama-3.2-3B.}
+The threshold-triggered condition froze buffers at 1,250, 2,500, and 3,750 edits. At 4,000 edits, it used three frozen adapters and one active dense buffer, with 11.78 \wt{} perplexity and 69.0\% ARC-Easy. The 500-edit schedule used seven frozen adapters and one active buffer and achieved 12.36 perplexity and 70.0\% ARC-Easy. It also achieved slightly lower C4 perplexity. The threshold-triggered condition had fewer regression errors (20 versus 36) and a higher mean over five recall samples (84.0\% versus 77.2\%). The fixed schedule retained 76\% of the first cohort compared with 68\% for the threshold-triggered condition. Disjoint band escalation ended at 30.84 perplexity after three band transitions.
+
+\begin{table}[!htbp]
+  \centering
+  \small
+  \begin{tabular}{lrrrrrr}
+    \toprule
+    Condition & Tiers & WT2 PPL & C4 PPL & KL & ARC & Oldest \\
+    \midrule
+    Dense, five layers & 1 & 34.14 & 33.04 & 1.193 & 46.0\% & 62\% \\
+    Disjoint bands & 4 & 30.84 & 31.35 & 1.058 & 59.5\% & 60\% \\
+    Fixed-schedule routing & 8 & 12.36 & 14.11 & 0.084 & 70.0\% & 76\% \\
+    Threshold-triggered routing & 4 & 11.78 & 14.22 & 0.065 & 69.0\% & 68\% \\
+    \bottomrule
+  \end{tabular}
+  \caption{Llama expansion at 4,000 edits. For routed methods, the tier count includes one active dense buffer. Oldest is recall for the first 50 edits.}
+  \label{tab:llama-expand}
+\end{table}
+
+The three threshold-triggered expansions were recorded as KL events. The schedule was evenly spaced in this stream, and the fixed-schedule control had a larger tier budget. An equal-budget fixed schedule and separate KL-only and spectral-only arms are needed to estimate the value of adaptive timing. The router abstained for 254 of 260 logged evaluations of regression prompts and language-modeling chunks. This telemetry was collected before ARC evaluation.
+
+\begin{figure}[!htbp]
+  \centering
+  \repofigure{fig3_neurogenesis}
+  \caption{Llama expansion trajectories. Vertical markers denote the threshold-triggered freezes at 1,250, 2,500, and 3,750 edits. Each checkpoint is evaluated before a new freeze at that edit count.}
+  \label{fig:expand}
+\end{figure}
+
+\paragraph{Gemma-2-2B.}
+On Gemma, full trace subtraction and downdating reduced \wt{} perplexity from 21.93 to 17.03 and improved ARC-Easy from 66.5\% to 74.0\%. Full-window recall fell from 94.4\% to 86.6\%. At $\alpha=0.75$, perplexity was 17.09 and full-window recall was 87.1\%. The smallest denominator across each trajectory was $2.31\times10^{-4}$ at $\alpha=1$ and 0.250181 at $\alpha=0.75$. Each trace run completed 7,500 layer-level downdates with zero guard skips. For a fixed $P$ and key, $d_\alpha=(1-\alpha)+\alpha d_1$, so damping increases the margin when $d_1<1$.
+
+\begin{samepage}
+Applying the Llama routing thresholds to Gemma produced two freezes at 1,000 and 2,000 edits. Both were KL events. This condition finished at 15.39 perplexity and 82.0\% ARC-Easy compared with unedited values of 13.76 and 81.5\%. Its first three time-indexed 50-fact samples scored 72\%, 78\%, and 76\%. The latest 50 scored 100\%. The Gemma run shows that the same implementation and thresholds can produce a fluency benefit in another model family. It provides a single test of transfer on CounterFact.
+\par
+\end{samepage}
+
+\begin{table}[!htbp]
+  \centering
+  \small
+  \begin{tabular}{lrrrrrr}
+    \toprule
+    Condition & WT2 PPL & C4 PPL & KL & ARC & Active & Expired \\
+    \midrule
+    No eviction & 21.93 & 23.52 & 0.550 & 66.5\% & 94.4\% & --- \\
+    Subtract, $\alpha=0.50$ & 17.49 & 20.25 & 0.347 & 71.5\% & 84.1\% & 58\% \\
+    Subtract, $\alpha=0.75$ & 17.09 & 20.17 & 0.309 & 72.5\% & 87.1\% & 48\% \\
+    Subtract, $\alpha=1.00$ & 17.03 & 20.07 & 0.298 & 74.0\% & 86.6\% & 48\% \\
+    Threshold-triggered routing & 15.39 & 18.85 & 0.141 & 82.0\% & --- & --- \\
+    \bottomrule
+  \end{tabular}
+  \caption{Gemma at 2,500 edits. Active is recall in the latest 1,000 writes and Expired is recall of the first 50 writes in expiry conditions. Damping applies to the covariance downdate. The weight-trace subtraction is full for all three strengths.}
+  \label{tab:gemma}
+\end{table}
+
+\begin{figure}[!htbp]
+  \centering
+  \repofigure{fig4_gemma_replication}
+  \caption{Gemma recovery trajectories through 2,500 edits. The two freeze points in the routed condition use the same controller thresholds as on Llama.}
+  \label{fig:gemma}
+\end{figure}
+
+\subsection{RQ4: Tail Shrinkage Stabilizes Fluency While Stale Recall Persists}
+
+All four arms completed the 2,500-edit Llama run with a 1,000-edit window and 50 C4 Sleep steps every 250 edits. Each recorded 7,500 successful layer-level downdates with zero guard skips. Table~\ref{tab:homeostasis} compares final checkpoints with the Part 2 controls at the same edit count. Figure~\ref{fig:homeostasis} shows the trajectories.
+
+\paragraph{Fluency.}
+Delta shrinkage achieved lower \wt{} perplexity than trace subtraction at every post-eviction checkpoint. From 1,250 to 2,500 edits it averaged 12.08 (checkpoint SD 0.11). Its fitted slope was $+0.052$ perplexity per 250 edits, compared with $+0.967$ for downdating alone and $+0.027$ for trace subtraction over the same interval. ARC-Easy ended at 70.0\%, one point below the unedited model. Full-weight shrinkage reduced endpoint perplexity to 13.25 and retained more active facts than delta shrinkage (89.4\% versus 84.9\%). Both noise conditions ended near the downdate-only perplexity of 19.37.
+
+\paragraph{Expiry.}
+Delta shrinkage recalled 80\% of the first expired cohort at the first eviction and 56\% at the endpoint. Trace subtraction went from 22\% to 44\% on the same cohort. At the endpoint, base top-one agreement on those prompts was 4\% with delta shrinkage and 14\% with trace subtraction. Their corresponding expired-prompt KL values were 15.89 and 8.40, despite the lower clean-text KL under shrinkage. Delta shrinkage retained 70\% of the oldest active 50 and 98\% of the latest 50 at the endpoint. This combination of fluency recovery, residual stale recall, and age-dependent retention motivates testing whether contraction can be made more selective.
+
+\begin{table}[!htbp]
+  \centering
+  \small
+  \setlength{\tabcolsep}{5.5pt}
+  \begin{tabular}{lrrrrrr}
+    \toprule
+    Condition & WT2 PPL & C4 PPL & KL & ARC & Active & Stale \\
+    \midrule
+    Downdate only & 19.37 & 21.25 & 0.532 & 61.0\% & --- & 64\% \\
+    Stored-trace subtraction & 12.88 & 14.76 & 0.142 & 65.0\% & --- & 44\% \\
+    Isotropic noise & 18.38 & 21.09 & 0.507 & 63.5\% & 94.3\% & 68\% \\
+    Tail-projected noise & 19.25 & 21.19 & 0.553 & 62.5\% & 93.6\% & 62\% \\
+    Full-weight tail shrinkage & 13.25 & 15.16 & 0.197 & 66.0\% & 89.4\% & 58\% \\
+    Delta tail shrinkage & 12.23 & 13.69 & 0.082 & 70.0\% & 84.9\% & 56\% \\
+    \bottomrule
+  \end{tabular}
+  \caption{Part 5 and matched Part 2 checkpoints at 2,500 Llama edits. Active is recall over the latest 1,000 facts. The Part 2 logs skip full-window evaluation at this checkpoint. Stale is canonical recall on the first 50 writes, which had expired.}
+  \label{tab:homeostasis}
+\end{table}
+
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=\linewidth]{homeostasis.pdf}
+  \caption{Part 5 trajectories and matched Part 2 controls on Llama, seed 42. The vertical marker denotes the first batch of evictions at 1,250 edits. Stale recall follows the same 50 expired prompts at each post-Sleep checkpoint.}
+  \label{fig:homeostasis}
+\end{figure}
+
+\section{Limitations and Future Work}
+
+\paragraph{Selective expiry.}
+The first-cohort audit measures one 50-prompt sample. A stronger test follows several cohorts at controlled ages, stratifies target-token overlap with live edits, and uses paraphrases, full answers, and related queries \citep{hase2024revision,cohen2024ripple}. Paired replay with audited edits omitted provides a counterfactual for a model that still learns the other edits, following the rationale for retain-only references in unlearning evaluation \citep{maini2024tofu}. The current logs cannot distinguish lingering effects of earlier writes from later learning of shared targets.
+
+\paragraph{Shrinkage geometry and perturbation size.}
+The logged pre-merge perturbations at the final checkpoint averaged 9.9\% of the current weight norm for delta shrinkage and 12.4\% for full-weight shrinkage. Both noise arms used 1.5\%. The comparison therefore varies both update rule and perturbation size. Match the removed Frobenius norm with uniform delta shrinkage and hold the edit stream and C4 Sleep budget fixed to isolate the contribution of the tail projection. A longer horizon would test whether the nearly flat delta norm over the last three checkpoints persists.
+
+\paragraph{Scaling and external baselines.}
+The completed runs use one seed and a single controlled benchmark. A stronger follow-up pairs several edit orders across two model families and adds temporal updates from WikiBigEdit \citep{thede2025wikibigedit}. Compare retention with independently tuned dense editors and compact retrieval baselines. Hold the total adapter rank and key-bank budget fixed when comparing expansion schedules, and report worst-cohort recall, routing errors, memory, and latency. Vary the window size and total stream length to test whether the post-Sleep fluency floor holds beyond the observed horizon.
+
+\paragraph{Editing-time and inference-time storage.}
+The rolling window bounds successfully retired full-downdate key and trace storage between sweeps. Damped residual constraints can accumulate. The dense preconditioner scales quadratically with the input width, even when the window is fixed. Routed expansion adds model factors and keys, and gives a storage--retention trade-off over the measured horizon. Appendix~\ref{app:memory} gives the relevant storage sizes.
+
+\section{Conclusion}
+
+Removing expired geometric constraints kept the directions of new edits comparatively stable. Both stored-trace subtraction and tail shrinkage produced much flatter fluency trajectories. Tail shrinkage of the accumulated delta gave the lowest perplexity in the rolling-window comparison at 2,500 edits, while trace subtraction gave better restoration on expired prompts. For streams that retain old edits, routing compressed blocks preserved low perplexity and broad sampled recall over two tested horizons, with uneven retention by cohort. These results motivate evaluating fluent continual editing, selective expiry, and durable retention as distinct outcomes.
+
+\appendix
+\section{Reproducibility and Checkpoint Audits}
+\label{app:repro}
+
+The experiments used an Apple M5 Pro with 48 GB of unified memory and PyTorch MPS. The base checkpoints were \texttt{unsloth/Llama-3.2-3B} and \texttt{unsloth/gemma-2-2b}. Perplexity uses 64 held-out chunks from each corpus with a 128-token limit. Clean-text KL uses the first 32 of the \wt{} evaluation chunks. ARC-Easy uses length-normalized answer log likelihood. The Llama runners reuse the cached second moments and edit pool when available. The Gemma runner uses its own model-scored fact split. The metrics are computed on each model's own tokenizer and selected prompt stream.
+
+\begin{table}[!htbp]
+  \centering
+  \small
+  \begin{tabular}{r l rrrrr}
+    \toprule
+    Edits & Condition & WT2 PPL & KL & Stale & Base top-1 & Prompt KL \\
+    \midrule
+    1,250 & Downdate only & 14.46 & 0.235 & 72\% & 4\% & 15.43 \\
+          & Downdate + subtract & 12.86 & 0.124 & 22\% & 36\% & 2.15 \\
+    2,500 & Downdate only & 19.37 & 0.532 & 64\% & 2\% & 16.55 \\
+          & Downdate + subtract & 12.88 & 0.142 & 44\% & 14\% & 8.40 \\
+    4,000 & Downdate only & 25.63 & 0.848 & 64\% & 0\% & 15.90 \\
+          & Downdate + subtract & 12.87 & 0.154 & 44\% & 2\% & 9.92 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Post-Sleep checkpoints from the Llama expiry audit. Stale recall, base top-1 agreement, and prompt KL follow the same first 50 writes throughout. KL without a qualifier uses the held-out general-text split.}
+  \label{tab:expiry-checkpoints}
+\end{table}
+
+\begin{table}[!htbp]
+  \centering
+  \small
+  \begin{tabular}{lrrrrrr}
+    \toprule
+    Llama condition & First & 1,000 & 2,000 & 3,000 & Latest & Mean \\
+    \midrule
+    Disjoint bands & 60\% & 64\% & 84\% & 96\% & 100\% & 80.8\% \\
+    Fixed-schedule routing & 76\% & 68\% & 78\% & 68\% & 96\% & 77.2\% \\
+    Threshold-triggered routing & 68\% & 90\% & 86\% & 82\% & 94\% & 84.0\% \\
+    \bottomrule
+  \end{tabular}
+  \caption{Canonical recall on five 50-fact samples at 4,000 edits. The middle columns are the 50 facts after the indicated stream offset. The latest sample is the last 50 writes. These samples are indexed by stream position and can cross frozen-adapter boundaries.}
+  \label{tab:eras}
+\end{table}
+
+\paragraph{Commands.}
+From the repository root, the runner defaults reproduce the settings described above. The figures are generated from saved JSON checkpoint logs. Reproducing the exact Llama stream requires the original fact split. A fresh cache can select a different stream when the upstream split is unavailable.
+
+\begin{verbatim}
+uv sync --extra dev
+uv run python scripts/run_capacity_law.py --n-edits 4000
+uv run python scripts/run_lru_extinction.py --n-edits 4000 --window-k 1000
+uv run python scripts/run_neurogenesis.py --n-edits 4000
+uv run python scripts/run_gemma_rep.py --n-edits 2500 --window-k 1000
+uv run python scripts/run_homeostasis_sleep.py \
+  --n-edits 2500 --window-k 1000
+uv run python scripts/make_figures.py
+uv run python paper/plot_homeostasis.py
+tectonic paper/main.tex
+\end{verbatim}
+
+At the matched 2,500-edit checkpoint, Part 2's downdate-only and trace-subtraction conditions retained 82\% and 62\% of the oldest active 50 writes, respectively. The adjacent Part 2 full-window evaluations were at 2,000 and 3,000. At 2,000, delta shrinkage retained 93.9\% of the window versus 93.4\% for downdating alone and 84.5\% for trace subtraction.
+
+\section{Storage Accounting}
+\label{app:memory}
+
+For the five Llama layers ($d_{\mathrm{in}}=8{,}192$, $d_{\mathrm{out}}=3{,}072$), five float64 preconditioners occupy 2.50 GiB before device working copies. The key registry stores both an exact and a normalized float64 vector for each tracked write and layer, totaling 625 MiB for 1,000 writes. The registry can grow between 250-edit retirement sweeps. The FP16 rank-one trace factors add
+$2K L(d_{\mathrm{in}}+d_{\mathrm{out}})$ bytes, or 107.4 MiB for 1,000 Llama writes. Successful full eviction frees the key records and trace factors. These component sizes exclude the base model, snapshots, reference covariance tensors, and temporary buffers.
+
+The Part 5 runner replaces the trace bank with a shared set of float32 tail bases across conditions. The five $8{,}192\times4{,}096$ bases occupy 640 MiB, independent of the number of writes. The bfloat16 reference snapshot occupies a further 240 MiB and is also used for reset in the Part 2 runner. These are tensor sizes at the tested width. Both runners also keep the covariance state and activation keys.
+
+Each frozen Llama adapter stores rank-256 factors across five layers, totaling 27.5 MiB in FP16 before device copies. A block of 1,250 entry keys adds approximately 19.5 MiB. The router currently materializes float32 device copies of both. Post-Sleep evaluation measured MPS allocation at 7.52 GiB for threshold-triggered routing and 7.23 GiB for the five-layer dense run on Llama at 4,000 edits. The corresponding difference at 2,500 edits on Gemma was 0.18 GiB. These measurements are checkpoint snapshots.
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+
+\end{document}
