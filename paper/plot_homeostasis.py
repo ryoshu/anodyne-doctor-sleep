@@ -22,6 +22,8 @@ CONDITIONS = [
      "#a43737", ":", "x"),
     ("Tail-projected noise", "part5_homeostasis/tail_noise_sleep_n0.015_B2500_seed42.json",
      "#b15c10", ":", "^"),
+    ("Uniform delta shrinkage", "part5_homeostasis/uniform_shrinkage_sleep_g0.2_B2500_seed42.json",
+     "#148899", "-", "v"),
     ("Full-weight tail shrinkage", "part5_homeostasis/tail_shrinkage_full_weight_g0.2_B2500_seed42.json",
      "#7c4a95", "-", "D"),
     ("Delta tail shrinkage", "part5_homeostasis/tail_shrinkage_sleep_g0.2_B2500_seed42.json",

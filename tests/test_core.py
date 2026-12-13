@@ -268,3 +268,24 @@ def test_tail_projector_idempotent_and_orthogonal() -> None:
     # Orthogonal to top-50% eigenspace of C_0
     assert float((m_tail @ diag.u_top50).abs().max().item()) < 1e-5
 
+
+def test_uniform_shrinkage_matches_tail_shrinkage_frob_norm() -> None:
+    from scripts.run_homeostasis_sleep import TailProjector, apply_homeostasis_step
+
+    cov = _make_psd_cov(32, seed=50)
+    proj = TailProjector(cov, tail_frac=0.50)
+
+    m_tail = _make_dummy_model(n_layers=1, d_out=16, d_in=32)
+    m_unif = _make_dummy_model(n_layers=1, d_out=16, d_in=32)
+    m_unif.load_state_dict(m_tail.state_dict())
+
+    base_snap = {0: m_tail.model.layers[0].mlp.down_proj.weight.detach().clone()}
+    dw = torch.randn(16, 32, generator=torch.Generator().manual_seed(51)) * 0.2
+    m_tail.model.layers[0].mlp.down_proj.weight.data.add_(dw)
+    m_unif.model.layers[0].mlp.down_proj.weight.data.add_(dw)
+
+    st_tail = apply_homeostasis_step(m_tail, "tail_shrinkage_sleep", [0], base_snap, {0: proj}, 0.015, 0.20, 1)
+    st_unif = apply_homeostasis_step(m_unif, "uniform_shrinkage_sleep", [0], base_snap, {0: proj}, 0.015, 0.20, 1)
+    assert abs(st_tail["mean_rel_pert_norm"] - st_unif["mean_rel_pert_norm"]) < 1e-5
+
+

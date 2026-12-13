@@ -135,14 +135,16 @@ Both Doctor Sleep mechanisms replicate cleanly on Gemma-2-2B's GeGLU architectur
 | `tail_noise_sleep` | 0 MB | 19.25 | 21.18 | 0.553 | 62.5% | 93.6% | `84% / 100%` | 1.125 (grows) |
 | **`tail_shrinkage_full_weight`** ($W \leftarrow W - 0.20 W \Pi_{\text{tail}}$) | **0 MB (no $W_0$)** | **13.25** | **15.16** | **0.197** | **66.0%** | **89.4%** | **`78% / 98%`** | **0.804 (saturates)** |
 | **`tail_shrinkage_sleep`** ($\Delta W \leftarrow \Delta W - 0.20 \Delta W \Pi_{\text{tail}}$) | **$O(1)$ (0 traces)** | **12.23** | **13.69** | **0.082** | **70.0%** | **84.9%** | **`70% / 98%`** | **0.514 (fixed point!)** |
+| **`uniform_shrinkage_sleep`** (norm-matched $\Delta W$ decay) | **$O(1)$ (0 traces)** | **12.12** | **13.39** | **0.096** | **71.5%** | **89.1%** | **`74% / 100%`** | **0.479 (fixed point!)** |
 
 ### Write-Up & Interpretation
-The geometric prediction separates **noise** from **contractive downscaling** cleanly:
+The geometric prediction separates **noise** from **contractive downscaling**—and the norm-matched control isolates **magnitude** from **spectral targeting**:
 - **Pure noise fails to flatten the floor:** Both `isotropic_noise_sleep` (`WT2 18.38`) and `tail_noise_sleep` (`WT2 19.25`) diverge in relative delta norm (`0.344 → 1.125`) and match `lru_precond_only` (`19.37`) because zero-mean noise increases $\mathbb{E}[\|\Delta W\|_F^2]$ rather than contracting it.
-- **Tail-projected synaptic downscaling beats `lru_active_trace` with zero per-fact traces:** `tail_shrinkage_sleep` ($\gamma = 0.20$ per Sleep cycle) converges asymptotically to a fixed-point weight norm (`0.277 → 0.502 → 0.513 → 0.514`), holding **`WT2 = 12.23`** (vs. `12.88` for `lru_active_trace`), **`KL = 0.082`** (nearly 2× lower!), **`ARC-Easy = 70.0%`** (`-1.0 pt` from base vs. `-6.0 pts` for `lru_active_trace`), and **`84.9%`** active-window recall.
+- **Norm-matched uniform shrinkage matches or beats tail shrinkage on $\Delta W$:** At the exact same per-layer removed Frobenius norm (`10.05%` vs. `9.90%` final pre-merge perturbation), `uniform_shrinkage_sleep` achieves **`WT2 = 12.12`**, **`C4 = 13.39`**, **`KL = 0.096`**, **`ARC-Easy = 71.5%`**, and **`89.1%`** active-window recall (vs. `12.23`, `13.69`, `0.082`, `70.0%`, `84.9%` for `tail_shrinkage_sleep`). Because $C^{-1}$-preconditioned Wake edits already live predominantly in the low-variance tail, uniform delta contraction toward $W_0$ captures the fluency benefit without an explicit tail projector $\Pi_{\text{tail}}$.
+- **Neither contraction rule solves selective expiry:** Both leave `56–60%` stale recall (`EvKL 15.60–15.89`, `4%` base top-1 restoration) vs. `44%` (`EvKL 8.40`, `14%` restoration) for stored-trace subtraction.
 - **Strictly zero-memory homeostasis (`tail_shrinkage_full_weight`):** Even shrinking the live weights $W$ directly in the bottom-50% tail of $C_0$—without storing *either* $W_0$ or any per-fact traces—achieves **`WT2 = 13.25`**, **`ARC-Easy = 66.0%`**, and **`89.4%`** active-window recall.
 
-*Logs:* [isotropic_noise](results/part5_homeostasis/isotropic_noise_sleep_n0.015_B2500_seed42.json), [tail_noise](results/part5_homeostasis/tail_noise_sleep_n0.015_B2500_seed42.json), [tail_shrinkage_sleep](results/part5_homeostasis/tail_shrinkage_sleep_g0.2_B2500_seed42.json), [tail_shrinkage_full_weight](results/part5_homeostasis/tail_shrinkage_full_weight_g0.2_B2500_seed42.json)
+*Logs:* [isotropic_noise](results/part5_homeostasis/isotropic_noise_sleep_n0.015_B2500_seed42.json), [tail_noise](results/part5_homeostasis/tail_noise_sleep_n0.015_B2500_seed42.json), [tail_shrinkage_sleep](results/part5_homeostasis/tail_shrinkage_sleep_g0.2_B2500_seed42.json), [uniform_shrinkage_sleep](results/part5_homeostasis/uniform_shrinkage_sleep_g0.2_B2500_seed42.json), [tail_shrinkage_full_weight](results/part5_homeostasis/tail_shrinkage_full_weight_g0.2_B2500_seed42.json)
 
 ## Part 8: Held-out test of an early freeze warning
 

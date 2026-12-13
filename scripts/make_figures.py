@@ -132,8 +132,8 @@ def make_fig2_lru_extinction() -> None:
     # Panel A: Flat Post-Sleep WT2 PPL
     ax = axes[0]
     ax.plot(steps, wt0, "s--", color="#d62728", lw=1.8, ms=4, label="No Eviction (34.14)")
-    ax.plot(steps, wtp, "^-", color="#ff7f0e", lw=2, ms=4.5, label="LRU Precond-Only (25.63)")
-    ax.plot(steps, wta, "o-", color="#2ca02c", lw=2.4, ms=5, label="LRU Active-Trace (12.87)")
+    ax.plot(steps, wtp, "^-", color="#ff7f0e", lw=2, ms=4.5, label="FIFO Downdate-Only (25.63)")
+    ax.plot(steps, wta, "o-", color="#2ca02c", lw=2.4, ms=5, label="FIFO Trace-Subtraction (12.87)")
     ax.axvline(1000, ls=":", color="gray", lw=1.2, label="Window K=1,000")
     ax.axhline(d0["base_metrics"]["wikitext_ppl"], ls="--", color="gray", lw=1.0, alpha=0.6)
     ax.set_title("A. Post-Sleep Perplexity (K = 1,000)")
@@ -144,8 +144,8 @@ def make_fig2_lru_extinction() -> None:
     # Panel B: KL vs R_C decoupling
     ax = axes[1]
     ax.plot(steps, kl0, "s--", color="#d62728", lw=1.8, ms=4, label="No Eviction KL")
-    ax.plot(steps, klp, "^-", color="#ff7f0e", lw=2, ms=4.5, label="Precond-Only KL")
-    ax.plot(steps, kla, "o-", color="#2ca02c", lw=2.4, ms=5, label="Active-Trace KL")
+    ax.plot(steps, klp, "^-", color="#ff7f0e", lw=2, ms=4.5, label="FIFO Downdate-Only KL")
+    ax.plot(steps, kla, "o-", color="#2ca02c", lw=2.4, ms=5, label="FIFO Trace-Subtraction KL")
     ax.axvline(1000, ls=":", color="gray", lw=1.2)
     ax.set_title("B. Distributional Drift KL(p₀ || pₜ)")
     ax.set_xlabel("Cumulative Edits (B)")
@@ -155,8 +155,8 @@ def make_fig2_lru_extinction() -> None:
     # Panel C: ARC-Easy & R_C_rel
     ax = axes[2]
     ax.plot(arc_s, arc0, "s--", color="#d62728", lw=1.8, ms=4.5, label="No Eviction ARC")
-    ax.plot(arc_s, arcp, "^-", color="#ff7f0e", lw=2, ms=5, label="Precond-Only ARC")
-    ax.plot(arc_s, arca, "o-", color="#2ca02c", lw=2.4, ms=5.5, label="Active-Trace ARC")
+    ax.plot(arc_s, arcp, "^-", color="#ff7f0e", lw=2, ms=5, label="FIFO Downdate-Only ARC")
+    ax.plot(arc_s, arca, "o-", color="#2ca02c", lw=2.4, ms=5.5, label="FIFO Trace-Subtraction ARC")
     ax.axhline(d0["base_metrics"]["arc_easy"] * 100, ls=":", color="gray", lw=1.2, label="Base ARC (71%)")
     ax.set_title("C. General Capability (ARC-Easy)")
     ax.set_xlabel("Cumulative Edits (B)")
@@ -263,9 +263,9 @@ def make_fig4_gemma_replication() -> None:
 
     series = [
         ("No Eviction", d_base, "#d62728", "s--"),
-        ("LRU α=0.50", d_a05, "#2ca02c", "o-"),
-        ("LRU α=0.75", d_a075, "#17becf", "^-"),
-        ("LRU α=1.00", d_a10, "#ff7f0e", "v-"),
+        ("FIFO α=0.50", d_a05, "#2ca02c", "o-"),
+        ("FIFO α=0.75", d_a075, "#17becf", "^-"),
+        ("FIFO α=1.00", d_a10, "#ff7f0e", "v-"),
         ("Routed Neurogenesis", d_rt, "#1f77b4", "D-"),
     ]
     series = [(lbl, d, c, m) for lbl, d, c, m in series if d is not None]
@@ -312,6 +312,7 @@ def make_fig5_homeostasis() -> None:
     d_tn = _load(RESULTS_DIR / "part5_homeostasis/tail_noise_sleep_n0.015_B2500_seed42.json")
     d_sdw = _load(RESULTS_DIR / "part5_homeostasis/tail_shrinkage_sleep_g0.2_B2500_seed42.json")
     d_sw = _load(RESULTS_DIR / "part5_homeostasis/tail_shrinkage_full_weight_g0.2_B2500_seed42.json")
+    d_uni = _load(RESULTS_DIR / "part5_homeostasis/uniform_shrinkage_sleep_g0.2_B2500_seed42.json")
     if d_sdw is None or d_tn is None:
         print("Skipping Fig 5 (Part 5 JSONs missing).")
         return
@@ -324,45 +325,52 @@ def make_fig5_homeostasis() -> None:
     # Panel A: Post-Sleep WT2 PPL
     ax = axes[0]
     if dp is not None:
-        ax.plot(steps, [c["post_sleep"]["wikitext_ppl"] for c in dp["checkpoints"][:n]], "s--", color="#7f7f7f", lw=1.6, ms=4, label="LRU Precond-Only (19.37)")
+        ax.plot(steps, [c["post_sleep"]["wikitext_ppl"] for c in dp["checkpoints"][:n]], "s--", color="#7f7f7f", lw=1.6, ms=4, label="FIFO Downdate-Only (19.37)")
     if da is not None:
-        ax.plot(steps, [c["post_sleep"]["wikitext_ppl"] for c in da["checkpoints"][:n]], "o--", color="#1f77b4", lw=1.8, ms=4.5, label="LRU Active-Trace [107 MB] (12.88)")
+        ax.plot(steps, [c["post_sleep"]["wikitext_ppl"] for c in da["checkpoints"][:n]], "o--", color="#1f77b4", lw=1.8, ms=4.5, label="FIFO Trace-Sub [107 MB] (12.88)")
     if d_iso is not None:
         ax.plot(steps, [c["post_sleep"]["wikitext_ppl"] for c in d_iso["checkpoints"]], "x:", color="#d62728", lw=1.6, ms=5, label="Isotropic Noise (18.38)")
     ax.plot(steps, [c["post_sleep"]["wikitext_ppl"] for c in d_tn["checkpoints"]], "^:", color="#ff7f0e", lw=1.8, ms=4.5, label="Tail Noise (19.25)")
+    if d_uni is not None:
+        u_last = d_uni["checkpoints"][-1]["post_sleep"]["wikitext_ppl"]
+        ax.plot(steps, [c["post_sleep"]["wikitext_ppl"] for c in d_uni["checkpoints"]], "v-", color="#17becf", lw=2.0, ms=4.5, label=f"Uniform ΔW Shrinkage ({u_last:.2f})")
     if d_sw is not None:
-        ax.plot(steps, [c["post_sleep"]["wikitext_ppl"] for c in d_sw["checkpoints"]], "d-", color="#9467bd", lw=2.0, ms=4.5, label="Tail Shrinkage W [0 MB] (13.25)")
-    ax.plot(steps, [c["post_sleep"]["wikitext_ppl"] for c in d_sdw["checkpoints"]], "o-", color="#2ca02c", lw=2.4, ms=5, label="Tail Shrinkage ΔW [O(1)] (12.23)")
+        ax.plot(steps, [c["post_sleep"]["wikitext_ppl"] for c in d_sw["checkpoints"]], "d-", color="#9467bd", lw=2.0, ms=4.5, label="Full-Weight Tail Shrink (13.25)")
+    ax.plot(steps, [c["post_sleep"]["wikitext_ppl"] for c in d_sdw["checkpoints"]], "o-", color="#2ca02c", lw=2.4, ms=5, label="Delta Tail Shrinkage (12.23)")
     ax.axhline(d_sdw["base_metrics"]["wikitext_ppl"], ls=":", color="gray", lw=1.0)
     ax.set_title("A. Post-Sleep Perplexity (Zero-Trace Homeostasis)")
     ax.set_xlabel("Cumulative Edits (B)")
     ax.set_ylabel("WikiText-2 PPL (post-Sleep)")
-    ax.legend(frameon=False, fontsize=7.8)
+    ax.legend(frameon=False, fontsize=7.5)
 
     # Panel B: Relative ||Delta W||_F / ||W_0||_F convergence
     ax = axes[1]
     if d_iso is not None:
         ax.plot(steps, [c["rel_delta_w_norm"] for c in d_iso["checkpoints"]], "x:", color="#d62728", lw=1.8, ms=5, label="Isotropic Noise")
     ax.plot(steps, [c["rel_delta_w_norm"] for c in d_tn["checkpoints"]], "^:", color="#ff7f0e", lw=2.0, ms=4.5, label="Tail Noise (diverges)")
+    if d_uni is not None:
+        ax.plot(steps, [c["rel_delta_w_norm"] for c in d_uni["checkpoints"]], "v-", color="#17becf", lw=2.0, ms=4.5, label="Uniform ΔW Shrinkage")
     if d_sw is not None:
-        ax.plot(steps, [c["rel_delta_w_norm"] for c in d_sw["checkpoints"]], "d-", color="#9467bd", lw=2.0, ms=4.5, label="Tail Shrinkage W (saturates)")
-    ax.plot(steps, [c["rel_delta_w_norm"] for c in d_sdw["checkpoints"]], "o-", color="#2ca02c", lw=2.4, ms=5, label="Tail Shrinkage ΔW (fixed point 0.514)")
+        ax.plot(steps, [c["rel_delta_w_norm"] for c in d_sw["checkpoints"]], "d-", color="#9467bd", lw=2.0, ms=4.5, label="Full-Weight Tail Shrink")
+    ax.plot(steps, [c["rel_delta_w_norm"] for c in d_sdw["checkpoints"]], "o-", color="#2ca02c", lw=2.4, ms=5, label="Delta Tail Shrinkage (0.514)")
     ax.set_title("B. Weight-Norm Contraction ||ΔW||_F / ||W₀||_F")
     ax.set_xlabel("Cumulative Edits (B)")
     ax.set_ylabel("Relative Frobenius Norm")
-    ax.legend(frameon=False, loc="upper left")
+    ax.legend(frameon=False, loc="upper left", fontsize=7.8)
 
     # Panel C: ARC-Easy trajectory
     ax = axes[2]
     arc_s = [c["step"] for c in d_sdw["checkpoints"] if c["post_sleep"]["arc_easy"] is not None]
     if dp is not None:
-        ax.plot(arc_s, [c["post_sleep"]["arc_easy"] * 100 for c in dp["checkpoints"][:n] if c["post_sleep"]["arc_easy"] is not None], "s--", color="#7f7f7f", lw=1.6, label="LRU Precond-Only")
+        ax.plot(arc_s, [c["post_sleep"]["arc_easy"] * 100 for c in dp["checkpoints"][:n] if c["post_sleep"]["arc_easy"] is not None], "s--", color="#7f7f7f", lw=1.6, label="FIFO Downdate-Only")
     if da is not None:
-        ax.plot(arc_s, [c["post_sleep"]["arc_easy"] * 100 for c in da["checkpoints"][:n] if c["post_sleep"]["arc_easy"] is not None], "o--", color="#1f77b4", lw=1.8, label="LRU Active-Trace")
+        ax.plot(arc_s, [c["post_sleep"]["arc_easy"] * 100 for c in da["checkpoints"][:n] if c["post_sleep"]["arc_easy"] is not None], "o--", color="#1f77b4", lw=1.8, label="FIFO Trace-Sub")
     ax.plot(arc_s, [c["post_sleep"]["arc_easy"] * 100 for c in d_tn["checkpoints"] if c["post_sleep"]["arc_easy"] is not None], "^:", color="#ff7f0e", lw=1.8, label="Tail Noise")
+    if d_uni is not None:
+        ax.plot(arc_s, [c["post_sleep"]["arc_easy"] * 100 for c in d_uni["checkpoints"] if c["post_sleep"]["arc_easy"] is not None], "v-", color="#17becf", lw=2.0, label="Uniform ΔW Shrinkage")
     if d_sw is not None:
-        ax.plot(arc_s, [c["post_sleep"]["arc_easy"] * 100 for c in d_sw["checkpoints"] if c["post_sleep"]["arc_easy"] is not None], "d-", color="#9467bd", lw=2.0, label="Tail Shrinkage W")
-    ax.plot(arc_s, [c["post_sleep"]["arc_easy"] * 100 for c in d_sdw["checkpoints"] if c["post_sleep"]["arc_easy"] is not None], "o-", color="#2ca02c", lw=2.4, label="Tail Shrinkage ΔW (70.0%)")
+        ax.plot(arc_s, [c["post_sleep"]["arc_easy"] * 100 for c in d_sw["checkpoints"] if c["post_sleep"]["arc_easy"] is not None], "d-", color="#9467bd", lw=2.0, label="Full-Weight Tail Shrink")
+    ax.plot(arc_s, [c["post_sleep"]["arc_easy"] * 100 for c in d_sdw["checkpoints"] if c["post_sleep"]["arc_easy"] is not None], "o-", color="#2ca02c", lw=2.4, label="Delta Tail Shrinkage (70.0%)")
     ax.axhline(d_sdw["base_metrics"]["arc_easy"] * 100, ls=":", color="gray", lw=1.2, label="Base ARC (71%)")
     ax.set_title("C. General Capability (ARC-Easy)")
     ax.set_xlabel("Cumulative Edits (B)")

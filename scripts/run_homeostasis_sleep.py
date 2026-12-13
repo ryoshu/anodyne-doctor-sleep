@@ -117,6 +117,14 @@ def apply_homeostasis_step(
             w_param.sub_(shrink.to(device=w_param.device, dtype=w_param.dtype))
             rel_pert_norms.append(float(shrink.norm().item()) / w_norm)
 
+        elif condition == "uniform_shrinkage_sleep":
+            dw = w32 - base_snap[l].float()
+            target_norm = float((shrink_gamma * projectors[l].project(dw)).norm().item())
+            dw_norm = max(float(dw.norm().item()), 1e-12)
+            shrink = dw * min(target_norm / dw_norm, 1.0)
+            w_param.sub_(shrink.to(device=w_param.device, dtype=w_param.dtype))
+            rel_pert_norms.append(float(shrink.norm().item()) / w_norm)
+
         else:
             raise ValueError(f"Unknown homeostasis condition: {condition}")
 
@@ -356,6 +364,7 @@ def main() -> None:
         "tail_noise_sleep",
         "tail_shrinkage_sleep",
         "tail_shrinkage_full_weight",
+        "uniform_shrinkage_sleep",
     ]
     parser.add_argument(
         "--conditions",

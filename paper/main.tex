@@ -139,14 +139,16 @@ Two controls separate the architecture and timing choices. Disjoint band escalat
 
 \subsection{Noise and Tail Shrinkage Without Stored Weight Traces}
 
-Let $\Pi=UU^\top$ project onto the bottom half of the layer's reference second-moment spectrum, with the columns of $U$ the corresponding orthonormal eigenvectors of $C_0$. After any scheduled downdate and before each C4 Sleep pass, we apply one of four interventions. The two noise arms add a Gaussian draw $Z$ or its projection $Z\Pi$, rescaled per layer to 1.5\% of the current weight Frobenius norm. The shrinkage arms subtract a projection of the accumulated delta or of the current weights:
+Let $\Pi=UU^\top$ project onto the bottom half of the layer's reference second-moment spectrum, with the columns of $U$ the corresponding orthonormal eigenvectors of $C_0$. After any scheduled downdate and before each C4 Sleep pass, we apply one of five interventions. The two noise arms add a Gaussian draw $Z$ or its projection $Z\Pi$, rescaled per layer to 1.5\% of the current weight Frobenius norm. The shrinkage arms subtract a tail projection of the accumulated delta, a tail projection of the current weights, or a norm-matched uniform fraction of the accumulated delta:
 \begin{align}
   W &\leftarrow W - \gamma (W-W_0)\Pi
-    && \text{(delta shrinkage)}, \\
+    && \text{(delta tail shrinkage)}, \\
   W &\leftarrow W - \gamma W\Pi
-    && \text{(full-weight shrinkage)}.
+    && \text{(full-weight tail shrinkage)}, \\
+  W &\leftarrow W - \frac{\|\gamma (W-W_0)\Pi\|_F}{\|W-W_0\|_F}(W-W_0)
+    && \text{(norm-matched uniform delta shrinkage)}.
 \end{align}
-Both use $\gamma=0.20$. The intervention acts on the tail of its input matrix, independent of which facts are due to expire. Synaptic downscaling motivates this form of intervention \citep{tononi2014sleep}. The runner keeps the usual downdating keys, the tail bases, and the reference snapshot for reset and diagnostics. Only the delta-shrinkage update reads the reference snapshot.
+All three shrinkage arms use $\gamma=0.20$. The uniform control removes the exact same per-layer Frobenius norm as delta tail shrinkage without restricting the update to $\Pi$, isolating spectral targeting from contraction magnitude. Synaptic downscaling motivates this form of intervention \citep{tononi2014sleep}. The runner keeps the usual downdating keys, the tail bases, and the reference snapshot for reset and diagnostics. Only the two delta-shrinkage updates read the reference snapshot.
 
 \section{Experimental Results}
 
@@ -266,13 +268,13 @@ Applying the Llama routing thresholds to Gemma produced two freezes at 1,000 and
 
 \subsection{RQ4: Tail Shrinkage Stabilizes Fluency While Stale Recall Persists}
 
-All four arms completed the 2,500-edit Llama run with a 1,000-edit window and 50 C4 Sleep steps every 250 edits. Each recorded 7,500 successful layer-level downdates with zero guard skips. Table~\ref{tab:homeostasis} compares final checkpoints with the Part 2 controls at the same edit count. Figure~\ref{fig:homeostasis} shows the trajectories.
+All five arms completed the 2,500-edit Llama run with a 1,000-edit window and 50 C4 Sleep steps every 250 edits. Each recorded 7,500 successful layer-level downdates with zero guard skips. Table~\ref{tab:homeostasis} compares final checkpoints with the Part 2 controls at the same edit count. Figure~\ref{fig:homeostasis} shows the trajectories.
 
 \paragraph{Fluency.}
-Delta shrinkage achieved lower \wt{} perplexity than trace subtraction at every post-eviction checkpoint. From 1,250 to 2,500 edits it averaged 12.08 (checkpoint SD 0.11). Its fitted slope was $+0.052$ perplexity per 250 edits, compared with $+0.967$ for downdating alone and $+0.027$ for trace subtraction over the same interval. ARC-Easy ended at 70.0\%, one point below the unedited model. Full-weight shrinkage reduced endpoint perplexity to 13.25 and retained more active facts than delta shrinkage (89.4\% versus 84.9\%). Both noise conditions ended near the downdate-only perplexity of 19.37.
+Delta tail shrinkage achieved lower \wt{} perplexity than trace subtraction at every post-eviction checkpoint. From 1,250 to 2,500 edits it averaged 12.08 (checkpoint SD 0.11). Its fitted slope was $+0.052$ perplexity per 250 edits, compared with $+0.967$ for downdating alone and $+0.027$ for trace subtraction over the same interval. ARC-Easy ended at 70.0\%, one point below the unedited model. Notably, norm-matched uniform delta shrinkage (final pre-merge perturbation 10.05\% of weight norm versus 9.90\% for delta tail shrinkage) matched or slightly improved every fluency and retention metric: endpoint \wt{} perplexity 12.12 (mean 12.06 from 1,250 to 2,500), C4 perplexity 13.39, clean-text KL 0.096, ARC-Easy 71.5\%, and 89.1\% active-window recall (versus 84.9\% for delta tail shrinkage). Because $C^{-1}$-preconditioned Wake updates already concentrate in the low-variance tail, uniform delta contraction toward $W_0$ captures the fluency benefit without requiring an explicit tail projector $\Pi$. Full-weight tail shrinkage reduced endpoint perplexity to 13.25 and retained 89.4\% of active facts without referencing $W_0$. Both noise conditions ended near the downdate-only perplexity of 19.37.
 
 \paragraph{Expiry.}
-Delta shrinkage recalled 80\% of the first expired cohort at the first eviction and 56\% at the endpoint. Trace subtraction went from 22\% to 44\% on the same cohort. At the endpoint, base top-one agreement on those prompts was 4\% with delta shrinkage and 14\% with trace subtraction. Their corresponding expired-prompt KL values were 15.89 and 8.40, despite the lower clean-text KL under shrinkage. Delta shrinkage retained 70\% of the oldest active 50 and 98\% of the latest 50 at the endpoint. This combination of fluency recovery, residual stale recall, and age-dependent retention motivates testing whether contraction can be made more selective.
+Delta tail shrinkage recalled 80\% of the first expired cohort at the first eviction and 56\% at the endpoint; norm-matched uniform delta shrinkage recalled 66\% at first eviction and 60\% at the endpoint. Trace subtraction went from 22\% to 44\% on the same cohort. At the endpoint, base top-one agreement on those prompts was 4\% under both delta-shrinkage arms and 14\% under trace subtraction. Their corresponding expired-prompt KL values were 15.89 (tail), 15.60 (uniform), and 8.40 (trace subtraction), despite lower clean-text KL under shrinkage. Delta tail shrinkage retained 70\% of the oldest active 50 and 98\% of the latest 50 at the endpoint (74\% and 100\% for uniform delta shrinkage). This combination of fluency recovery, residual stale recall, and age-dependent retention confirms that global delta contraction stabilizes fluency rather than selectively erasing expired edits.
 
 \begin{table}[!htbp]
   \centering
@@ -288,6 +290,7 @@ Delta shrinkage recalled 80\% of the first expired cohort at the first eviction 
     Tail-projected noise & 19.25 & 21.19 & 0.553 & 62.5\% & 93.6\% & 62\% \\
     Full-weight tail shrinkage & 13.25 & 15.16 & 0.197 & 66.0\% & 89.4\% & 58\% \\
     Delta tail shrinkage & 12.23 & 13.69 & 0.082 & 70.0\% & 84.9\% & 56\% \\
+    Uniform delta shrinkage (norm-matched) & 12.12 & 13.39 & 0.096 & 71.5\% & 89.1\% & 60\% \\
     \bottomrule
   \end{tabular}
   \caption{Part 5 and matched Part 2 checkpoints at 2,500 Llama edits. Active is recall over the latest 1,000 facts. The Part 2 logs skip full-window evaluation at this checkpoint. Stale is canonical recall on the first 50 writes, which had expired.}
@@ -364,7 +367,7 @@ The warning raised the sampled minimum by one percentage point over fixed timing
 The first-cohort audit measures one 50-prompt sample. A stronger test follows several cohorts at controlled ages, stratifies target-token overlap with live edits, and uses paraphrases, full answers, and related queries \citep{hase2024revision,cohen2024ripple}. Paired replay with audited edits omitted provides a counterfactual for a model that still learns the other edits, following the rationale for retain-only references in unlearning evaluation \citep{maini2024tofu}. The current logs cannot distinguish lingering effects of earlier writes from later learning of shared targets.
 
 \paragraph{Shrinkage geometry and perturbation size.}
-The logged pre-merge perturbations at the final checkpoint averaged 9.9\% of the current weight norm for delta shrinkage and 12.4\% for full-weight shrinkage. Both noise arms used 1.5\%. The comparison therefore varies both update rule and perturbation size. Match the removed Frobenius norm with uniform delta shrinkage and hold the edit stream and C4 Sleep budget fixed to isolate the contribution of the tail projection. A longer horizon would test whether the nearly flat delta norm over the last three checkpoints persists.
+The norm-matched uniform delta-shrinkage control (10.05\% final pre-merge perturbation versus 9.90\% for delta tail shrinkage) isolates spectral targeting from contraction magnitude and shows that uniform contraction toward $W_0$ matches delta tail shrinkage on fluency (12.12 versus 12.23 \wt{} perplexity) while retaining more active facts (89.1\% versus 84.9\%). The noise arms used a smaller 1.5\% perturbation, so comparing larger noise scales remains open; a longer horizon would also test whether the nearly flat delta norm over the last three checkpoints persists.
 
 \paragraph{Scaling and external baselines.}
 The main ablations use one seed per condition. The matched-budget comparison uses three orders of one fact pool and the same ARC-Easy panel. The warning evaluation uses one new stream and one held-out panel, with eight eligible forecasting intervals. The estimate of forecasting accuracy is correspondingly coarse. Evaluation after every 250 edits can miss shorter dips. A stronger test uses additional disjoint fact streams across model families or temporal updates from WikiBigEdit \citep{thede2025wikibigedit}. Compare retention with independently tuned dense editors and compact retrieval baselines, and report worst-cohort recall, routing errors, memory, and latency. Vary the window size and total stream length to test whether the post-Sleep fluency floor holds beyond the observed horizon.
@@ -374,7 +377,7 @@ The rolling window bounds successfully retired full-downdate key and trace stora
 
 \section{Conclusion}
 
-Removing expired geometric constraints kept the directions of new edits comparatively stable. Both stored-trace subtraction and tail shrinkage produced much flatter fluency trajectories. Tail shrinkage of the accumulated delta gave the lowest perplexity in the rolling-window comparison at 2,500 edits, while trace subtraction gave better restoration on expired prompts. For streams that retain old edits, routing compressed blocks preserved low perplexity and broad sampled recall over two tested horizons, with uneven retention by cohort. These results motivate evaluating fluent continual editing, selective expiry, and durable retention as distinct outcomes.
+Removing expired geometric constraints kept the directions of new edits comparatively stable. Stored-trace subtraction and delta shrinkage both produced much flatter fluency trajectories. Norm-matched uniform delta shrinkage and delta tail shrinkage gave the lowest perplexity in the rolling-window comparison at 2,500 edits (12.12 and 12.23), showing that contractive norm bounding drives the fluency gain rather than tail projection alone, while trace subtraction gave better restoration on expired prompts. For streams that retain old edits, routing compressed blocks preserved low perplexity and broad sampled recall over two tested horizons, with uneven retention by cohort. These results motivate evaluating fluent continual editing, selective expiry, and durable retention as distinct outcomes.
 
 At matched final storage, the effect of adaptive freezing on unrelated question accuracy depended on edit order and on whether accuracy was measured at the endpoint or during editing. The paired audits expose regressions even when aggregate accuracy stays flat.
 
