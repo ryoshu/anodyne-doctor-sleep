@@ -40,7 +40,7 @@
 
 \title{\textbf{Doctor Sleep: Edit Expiry and Capacity-Gated Expansion in Continual Knowledge Editing}}
 \author{Ricky Bacon \\ Independent Researcher \\ \href{mailto:rbacon@ryoshu.com}{\texttt{rbacon@ryoshu.com}}}
-\date{Working draft, December 12, 2026}
+\date{Working draft, December 13, 2026}
 
 \begin{document}
 \maketitle
@@ -53,6 +53,8 @@ On a single 4,000-edit Llama-3.2-3B stream, covariance downdating with a 1,000-e
 At 2,500 edits, shrinking the low-variance component of the accumulated weight change without storing individual weight updates yielded 12.23 perplexity, compared with 12.88 for trace subtraction. It retained 84.9\% of active facts and recalled 56\% of the first 50 expired facts, compared with 44\% stale recall for trace subtraction. Matched isotropic and tail-projected noise showed little benefit at the tested scale.
 
 When expiry is undesirable, we freeze the accumulated weight change as a low-rank adapter and route prompts to it using stored activation keys. On Llama, threshold-triggered expansion used three frozen adapters plus one active buffer and ended at 11.78 perplexity against an unedited baseline of 11.27. Recall ranged from 68\% to 94\% across five sampled cohorts. Gemma-2-2B showed a similar fluency benefit through 2,500 edits with the same thresholds. The experiments show how conditioning of future writes, general fluency, and retention of earlier edits can diverge.
+
+In a paired audit after 4,000 Llama edits, routing scored 69\% on 200 unrelated ARC-Easy questions, compared with 46\% under continued dense editing and 71\% for the unedited model. At matched final adapter and key budgets, adaptive freezing finished 1.8 percentage points ahead of fixed freezing on average over three permutations of the same facts. The relative depth of the intermediate accuracy dips varied by order.
 \end{abstract}
 
 \section{Introduction and Research Questions}
@@ -66,12 +68,15 @@ Expiry raises two questions about the same edit. Does removing its contribution 
   \item[RQ2 (Expiry).] At a fixed active-window size, what changes when covariance downdating is paired with subtraction of the stored weight update?
   \item[RQ3 (Expansion).] How do threshold-triggered routed adapters compare with disjoint layer bands and a fixed expansion schedule? Which findings carry over to Gemma-2-2B?
   \item[RQ4 (Trace-free fluency recovery).] How do noise and tail shrinkage affect fluency, active recall, and stale recall when the editor omits stored per-edit weight updates?
+  \item[RQ5 (Functional preservation).] Which unrelated answers change under dense and routed editing? How does freeze timing affect those answers at a matched final memory budget?
 \end{description}
 
 \paragraph{Related work.}
 ROME and MEMIT establish direct MLP weight editing via stored associations \citep{meng2022rome,meng2023memit}. AlphaEdit constrains writes to a preservation null space, RLSEdit uses an online least-squares objective with soft preservation, and GEdit protects a low-rank activation subspace \citep{fang2025alphaedit,wang2026rlsedit,liu2026gedit}. These methods motivate the choice of editing geometry and long-stream baselines. The main comparison here holds the editor fixed and changes what the system removes when an edit expires. Weight-update subtraction has a direct precedent in task-vector negation \citep{ilharco2023task}. We apply it to individual expiring writes in a continuing stream and measure both prompt-level restoration and collateral effects on active edits.
 
 Retrieval-based editors include GRACE \citep{hartvigsen2023grace} and SERAC \citep{mitchell2022serac}. WISE routes inputs to a separate weight memory \citep{wang2024wise}. Our expansion experiment routes to an adapter obtained by truncating the SVD of a block's accumulated dense weight change. We compare preset expansion with a trigger based on general-text drift and the geometry of incoming updates. Sleep-inspired consolidation with model growth has also been studied using replay, distillation, and synthetic dreaming \citep{behrouz2026sleep}. We inherit our unlabeled C4 recovery protocol from the Geometric Wake--Sleep lineage \citep{bacon2026plato,bacon2026geometric}.
+
+Continual-learning studies have documented sensitivity to task order and transient losses of prior capability during training \citep{bell2022ordering,delange2023stability}. The matched-budget experiment measures related effects on a fixed panel of unrelated questions as a factual edit stream progresses.
 
 \section{Method}
 
@@ -293,6 +298,37 @@ Delta shrinkage recalled 80\% of the first expired cohort at the first eviction 
   \label{fig:homeostasis}
 \end{figure}
 
+\subsection{RQ5: Unrelated Answers and the Timing of Freezes}
+
+\paragraph{Paired question audit.}
+Part 6 repeated the dense and threshold-triggered routed conditions with the same 4,000 Llama edits, C4 batches, and 200 ARC-Easy questions. Audits ran every 500 edits after Sleep and before any freeze at that checkpoint. The router selected a tier using the question prompt, then reused the decision for all answer choices. At 500 edits, both conditions and the unedited model scored 71\%, although 11 base-correct answers had become wrong and 11 base-wrong answers had become correct. At 4,000 edits, 58 questions were correct only under routing and 12 only under dense editing (exact McNemar $p=2.25\times10^{-8}$ conditional on this run and panel).
+
+At the final routed checkpoint no ARC question activated a frozen adapter. Disabling the adapters left all ARC answers unchanged and reduced first-cohort paraphrase recall from 68\% to 40\%. With adapters enabled, first-cohort paraphrase recall was 68\% in the routed arm and 54\% in the dense arm. On the latest cohort it was 82\% and 94\%, respectively. Both cohorts contained 50 edits. These recall scores use the first answer token.
+
+\paragraph{Matched final storage.}
+Part 7 compared fixed freezes at 1,000, 2,000, and 3,000 edits with the KL and spectral trigger from Part 3. Both conditions ended with three rank-256 frozen adapters and 500 sampled keys per adapter. The adaptive arm used deadlines to ensure the final tier count. The experiment permuted the same 4,000 facts three times and retained the same ARC panel. Audits ran every 250 edits. All nine adaptive freezes fired on KL. Table~\ref{tab:freeze-timing} shows that which schedule attained a higher endpoint or higher minimum depended on edit order. The mean of the checkpoint accuracies across the three orders was 70.4\% for fixed and 70.1\% for adaptive. The final mean was 68.8\% and 70.7\%, respectively. Fixed tied or exceeded adaptive on oldest-cohort paraphrase recall in each order.
+
+\begin{table}[!htbp]
+  \centering
+  \small
+  \begin{tabular}{lrrrr}
+    \toprule
+    & \multicolumn{2}{c}{Final ARC-Easy} & \multicolumn{2}{c}{Lowest checkpoint} \\
+    \cmidrule(lr){2-3}\cmidrule(lr){4-5}
+    Edit order & Fixed & Adaptive & Fixed & Adaptive \\
+    \midrule
+    42 & 67.0\% & 69.0\% & 66.0\% & 62.0\% \\
+    43 & 67.0\% & 73.0\% & 65.5\% & 65.5\% \\
+    44 & 72.5\% & 70.0\% & 66.0\% & 67.0\% \\
+    \bottomrule
+  \end{tabular}
+  \caption{Part 7 after 4,000 Llama edits at a matched final storage budget. The lowest checkpoint is the minimum over 16 post-Sleep audits for each arm.}
+  \label{tab:freeze-timing}
+\end{table}
+
+\paragraph{Exploratory warning signals.}
+For transitions without a freeze, we correlated current metrics with the number of initially correct answers that turned wrong at the following checkpoint. Across the six trajectories, Spearman correlations ranged from $-0.43$ to $0.23$ for current question-level regressions and from $-0.30$ to $0.66$ for clean-text KL. These associations motivate a prospective test with disjoint edit facts and held-out evaluation questions.
+
 \section{Limitations and Future Work}
 
 \paragraph{Selective expiry.}
@@ -302,7 +338,7 @@ The first-cohort audit measures one 50-prompt sample. A stronger test follows se
 The logged pre-merge perturbations at the final checkpoint averaged 9.9\% of the current weight norm for delta shrinkage and 12.4\% for full-weight shrinkage. Both noise arms used 1.5\%. The comparison therefore varies both update rule and perturbation size. Match the removed Frobenius norm with uniform delta shrinkage and hold the edit stream and C4 Sleep budget fixed to isolate the contribution of the tail projection. A longer horizon would test whether the nearly flat delta norm over the last three checkpoints persists.
 
 \paragraph{Scaling and external baselines.}
-The completed runs use one seed and a single controlled benchmark. A stronger follow-up pairs several edit orders across two model families and adds temporal updates from WikiBigEdit \citep{thede2025wikibigedit}. Compare retention with independently tuned dense editors and compact retrieval baselines. Hold the total adapter rank and key-bank budget fixed when comparing expansion schedules, and report worst-cohort recall, routing errors, memory, and latency. Vary the window size and total stream length to test whether the post-Sleep fluency floor holds beyond the observed horizon.
+The main ablations use one seed per condition. The matched-budget comparison uses three orders of one fact pool and the same ARC-Easy panel. Evaluation after every 250 edits gives sampled minima; it can miss shorter dips. A stronger test uses disjoint fact streams across model families or temporal updates from WikiBigEdit \citep{thede2025wikibigedit}. Compare retention with independently tuned dense editors and compact retrieval baselines, and report worst-cohort recall, routing errors, memory, and latency. Vary the window size and total stream length to test whether the post-Sleep fluency floor holds beyond the observed horizon.
 
 \paragraph{Editing-time and inference-time storage.}
 The rolling window bounds successfully retired full-downdate key and trace storage between sweeps. Damped residual constraints can accumulate. The dense preconditioner scales quadratically with the input width, even when the window is fixed. Routed expansion adds model factors and keys, and gives a storage--retention trade-off over the measured horizon. Appendix~\ref{app:memory} gives the relevant storage sizes.
@@ -310,6 +346,8 @@ The rolling window bounds successfully retired full-downdate key and trace stora
 \section{Conclusion}
 
 Removing expired geometric constraints kept the directions of new edits comparatively stable. Both stored-trace subtraction and tail shrinkage produced much flatter fluency trajectories. Tail shrinkage of the accumulated delta gave the lowest perplexity in the rolling-window comparison at 2,500 edits, while trace subtraction gave better restoration on expired prompts. For streams that retain old edits, routing compressed blocks preserved low perplexity and broad sampled recall over two tested horizons, with uneven retention by cohort. These results motivate evaluating fluent continual editing, selective expiry, and durable retention as distinct outcomes.
+
+At matched final storage, the effect of adaptive freezing on unrelated question accuracy depended on edit order and on whether accuracy was measured at the endpoint or during editing. The paired audits expose regressions even when aggregate accuracy stays flat.
 
 \appendix
 \section{Reproducibility and Checkpoint Audits}
@@ -363,6 +401,8 @@ uv run python scripts/run_neurogenesis.py --n-edits 4000
 uv run python scripts/run_gemma_rep.py --n-edits 2500 --window-k 1000
 uv run python scripts/run_homeostasis_sleep.py \
   --n-edits 2500 --window-k 1000
+uv run python -m scripts.run_functional_impact
+uv run python -m scripts.run_freeze_timing
 uv run python scripts/make_figures.py
 uv run python paper/plot_homeostasis.py
 tectonic paper/main.tex

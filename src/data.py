@@ -224,12 +224,14 @@ def load_regression_and_unseen_facts(
     model=None,
     tokenizer=None,
     device: torch.device | None = None,
+    exclude_edit_ids: set[int] | None = None,
 ) -> tuple[list[FactExample], list[FactExample]]:
     """Load disjoint regression facts and unseen CounterFact edit pool.
 
     Reuses sibling cache when sufficient unseen facts exist; otherwise scores CounterFact
     recall on the provided model and optionally caches the scored stats to `cache_path`.
     """
+    excluded = exclude_edit_ids or set()
     if sibling_cache_dir is not None:
         splits_path = sibling_cache_dir / "splits.json"
         recall_path = sibling_cache_dir / "recipient_recall.json"
@@ -244,6 +246,7 @@ def load_regression_and_unseen_facts(
                 f
                 for f in all_cf
                 if f.case_id not in exclude_ids
+                and f.case_id not in excluded
                 and f.case_id in stats
                 and not stats[f.case_id].recalled
                 and len(f.paraphrase_prompts) >= 2
@@ -255,7 +258,7 @@ def load_regression_and_unseen_facts(
     if cache_path is not None and cache_path.exists():
         raw = json.loads(cache_path.read_text())
         reg_facts = [FactExample(**x) for x in raw["regression"]][:n_reg]
-        pool = [FactExample(**x) for x in raw["unseen"]]
+        pool = [FactExample(**x) for x in raw["unseen"] if x["case_id"] not in excluded]
         if len(pool) >= n_edits:
             random.Random(seed).shuffle(pool)
             return reg_facts, pool[:n_edits]
@@ -266,7 +269,7 @@ def load_regression_and_unseen_facts(
         )
 
     rng = random.Random(seed)
-    shuffled = list(all_cf)
+    shuffled = [f for f in all_cf if f.case_id not in excluded]
     rng.shuffle(shuffled)
     subset = shuffled[: min(len(shuffled), max(n_edits * 3 + n_reg * 4, 8000))]
     stats = score_fact_recall(model, tokenizer, subset, device, batch_size=32, show_progress=True)

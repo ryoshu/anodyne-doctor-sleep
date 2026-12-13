@@ -13,6 +13,7 @@ import json
 import os
 import statistics
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import psutil
@@ -84,6 +85,7 @@ def run_condition(
     out_path: Path,
     base_metrics: dict,
     arc_every: int = 500,
+    checkpoint_audit: Callable[[int], dict] | None = None,
 ) -> dict:
     """Run one saturation-law condition (`L=5` or `L=10`) with incremental JSON checkpointing."""
     base_snap = snapshot_layer_weights(model, layers)
@@ -222,6 +224,8 @@ def run_condition(
                     "memory": mem,
                     "elapsed_sec": round(time.time() - t0, 1),
                 }
+                if do_arc and checkpoint_audit is not None:
+                    ckpt["functional_audit"] = checkpoint_audit(step)
                 checkpoints.append(ckpt)
                 _save_progress()
 

@@ -79,6 +79,43 @@ uv run python scripts/run_neurogenesis.py --conditions routed_neurogenesis layer
 # Part 4: Gemma-2-2B Cross-Architecture Replication
 uv run python scripts/run_gemma_rep.py --n-edits 2500 --window-k 1000
 
+# Part 6: Functional Impact of Factual Editing
+uv run python -m scripts.run_functional_impact
+
 # Generate Figures 1-4 (PNG + PDF)
 uv run python scripts/make_figures.py
 ```
+
+### Part 6 experiment
+
+Part 6 asks whether storing old edits in routed adapters preserves answers to held-out questions better than continuing to merge edits into dense weights. Both arms start from the same Llama-3.2-3B checkpoint and share 4,000 CounterFact edits, layers 6–10, and the C4 Sleep batches. The unedited model and both arms answer the same 200 ARC-Easy questions. Evaluate every 500 edits after Sleep and before any freeze scheduled at that checkpoint. The primary comparison is routed minus dense accuracy at 4,000 edits. Also count which questions each arm preserves or loses relative to the unedited model and check canonical and paraphrase recall for the first and latest 50 edits.
+
+For ARC-Easy, the router selects a tier from the question prompt and uses that decision across all answer choices. Once a tier exists, a second pass disables the frozen adapters on the same routed checkpoint. This measures the effect of enabling the adapters at inference while holding the current dense buffer fixed. The primary arm comparison measures the combined effect of freezing, resetting the active buffer, and conditional access to earlier edits.
+
+Each run writes `experiment.json` with the question panel and edit order, `dense.json` and `routed.json` with per-question predictions, gold-answer margins, and tier IDs, and `summary.json` with paired counts and exact McNemar tests. Use the final checkpoint for the primary comparison. The intermediate tests describe the trajectory within one stream. Use `--seed` to replicate the edit stream and training while keeping the same ARC questions, `--model unsloth/gemma-2-2b` for a second model, or `--smoke` for a four-edit pipeline check with a forced freeze.
+
+### Part 7 experiment
+
+```bash
+uv run python -m scripts.run_freeze_timing
+```
+
+Compare fixed freezes at edits 1,000, 2,000, and 3,000 with the Part 3 KL and spectral trigger. The adaptive arm enforces a 500-edit minimum between freezes and uses deadlines to reserve enough edits for all three freezes and the final active buffer. Each arm finishes with three rank-256 frozen adapters and 500 deterministically sampled routing keys per adapter. Each adapter is still fit to its entire block. The two schedules may use different amounts of the budget before the endpoint.
+
+The default run uses three orders of the same 4,000 facts. Within each pair, the training seeds, C4 batches, and 200 ARC-Easy questions are shared. The primary comparison is paired ARC accuracy at 4,000 edits, reported for each order and averaged across orders. Report first- and last-cohort paraphrase recall alongside accuracy. The order replicates reuse the facts and questions.
+
+As an exploratory analysis, compare the current count of originally correct ARC answers lost, net ARC accuracy loss, and clean-text KL as predictors of how many originally correct answers change from correct to wrong over the next 250 edits. Exclude intervals that start with an adapter freeze. Report Spearman correlations per arm and per order. ARC scores are used for evaluation only.
+
+Each completed order writes a paired `summary.json`, and the run-level `comparison_*.json` updates as each order finishes. Use `--smoke` to verify the pipeline with eight edits or `--order-seeds` to run selected orders.
+
+### Part 8 experiment
+
+```bash
+uv run python -m scripts.run_warning_trigger
+````
+
+Fit a warning on eligible, freeze-free intervals from the three fixed Part 7 runs. Predict a high-loss interval, defined by the development upper quartile of newly wrong answers among questions the base model answered correctly. Select a threshold by balanced accuracy from two unlabeled scores, current clean-text KL and current KL plus its positive change since the previous checkpoint in the same buffer.
+
+Lock the selected rule before running on 4,000 new CounterFact case IDs and the next 200 questions in the seeded ARC-Easy panel. Compare the warning with fixed timing and the original adaptive trigger. All arms share the same stream, C4 batches, and final budget of three rank-256 adapters and 500 keys per adapter. The primary outcome is the lowest of the 16 post-Sleep ARC-Easy checkpoints. Report checkpoint-average and final accuracy, edited-fact recall, and the held-out forecasting performance measured on eligible fixed-arm intervals. The controller uses only clean-text KL; ARC labels are used in development and evaluation.
+
+Use `--calibrate-only` to inspect the selected rule and `--smoke` for an eight-edit run. Results go to `results/part8_warning_trigger`.

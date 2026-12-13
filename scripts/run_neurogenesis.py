@@ -18,8 +18,10 @@ import argparse
 import gc
 import json
 import os
+import random
 import statistics
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import psutil
@@ -382,6 +384,10 @@ def run_routed_neurogenesis(
     out_path: Path,
     base_metrics: dict,
     arc_every: int = 500,
+    checkpoint_audit: Callable[[int, KeyBankTierRouter], dict] | None = None,
+    keys_per_tier: int | None = None,
+    fill_tier_budget: bool = False,
+    freeze_warning: Callable[[float, float | None], str | None] | None = None,
 ) -> dict:
     """Key-bank routed parallel SVD-LoRA tiers with abstention + active dense buffer reset."""
     base_snap = snapshot_layer_weights(model, layers)
@@ -401,6 +407,7 @@ def run_routed_neurogenesis(
     tier_entry_keys: list[torch.Tensor] = []
     tier_edit_ids: list[int] = []
     tier_baseline_rc: float | None = None
+    previous_tier_kl: float | None = None
     edits_in_tier = 0
     sleep_cycle_idx = 0
     entry_l = layers[0]
@@ -417,6 +424,8 @@ def run_routed_neurogenesis(
             "fixed_interval": fixed_interval,
             "tier_svd_rank": tier_svd_rank,
             "route_threshold": route_threshold,
+            "keys_per_tier": keys_per_tier,
+            "fill_tier_budget": fill_tier_budget,
             "n_frozen_tiers": len(router.tiers),
             "n_total_tiers": len(router.tiers) + 1,
             "tier_events": tier_events,
@@ -497,10 +506,17 @@ def run_routed_neurogenesis(
                         if edits_in_tier >= fixed_interval:
                             triggered_reason = f"fixed_schedule={fixed_interval}"
                     elif edits_in_tier >= min_edits_per_tier:
-                        if post_metrics["kl_vs_base"] >= kl_threshold:
+                        if freeze_warning is not None:
+                            triggered_reason = freeze_warning(post_metrics["kl_vs_base"], previous_tier_kl)
+                        elif post_metrics["kl_vs_base"] >= kl_threshold:
                             triggered_reason = f"kl={post_metrics['kl_vs_base']:.3f}>={kl_threshold}"
                         elif rc_rel >= rc_threshold:
                             triggered_reason = f"rc_rel={rc_rel:.2f}x>={rc_threshold}x"
+                        if triggered_reason is None and fill_tier_budget:
+                            remaining_after = max_frozen_tiers - len(router.tiers) - 1
+                            latest = len(edit_facts) - sleep_interval - remaining_after * min_edits_per_tier
+                            if step >= latest:
+                                triggered_reason = "tier_budget_deadline"
 
                 mem = _mem_stats()
                 ckpt = {
@@ -515,17 +531,26 @@ def run_routed_neurogenesis(
                     "memory": mem,
                     "elapsed_sec": round(time.time() - t0, 1),
                 }
+                if do_arc and checkpoint_audit is not None:
+                    ckpt["functional_audit"] = checkpoint_audit(step, router)
                 checkpoints.append(ckpt)
+                previous_tier_kl = post_metrics["kl_vs_base"]
 
                 if triggered_reason is not None:
                     deltas = compute_accumulated_deltas(model, base_snap)
                     tier_id = len(router.tiers)
+                    if keys_per_tier is None:
+                        key_indices = range(len(tier_entry_keys))
+                    else:
+                        key_indices = sorted(random.Random(seed + tier_id).sample(
+                            range(len(tier_entry_keys)), keys_per_tier,
+                        ))
                     tier = FrozenLoRATier.from_weight_deltas(
                         tier_id=tier_id,
                         deltas=deltas,
-                        entry_keys=tier_entry_keys,
+                        entry_keys=[tier_entry_keys[i] for i in key_indices],
                         rank=tier_svd_rank,
-                        edit_ids=tier_edit_ids,
+                        edit_ids=[tier_edit_ids[i] for i in key_indices],
                     )
                     router.add_tier(tier)
                     tier_events.append(
@@ -533,6 +558,7 @@ def run_routed_neurogenesis(
                             "step": step,
                             "tier_id": tier_id,
                             "n_edits_frozen": len(tier_edit_ids),
+                            "n_keys": len(tier.edit_ids),
                             "reason": triggered_reason,
                             "svd_energy_retained": {str(k): round(v, 4) for k, v in tier.svd_energy_retained.items()},
                         }
@@ -548,6 +574,7 @@ def run_routed_neurogenesis(
                     tier_entry_keys.clear()
                     tier_edit_ids.clear()
                     tier_baseline_rc = None
+                    previous_tier_kl = None
                     edits_in_tier = 0
                     print(
                         f"\n[Step {step}] Froze Tier {tier_id} ({tier_events[-1]['n_edits_frozen']} edits, "

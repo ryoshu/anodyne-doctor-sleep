@@ -201,6 +201,47 @@ def test_keybank_tier_router_routing_and_abstention() -> None:
         assert torch.allclose(routed_outs[l][2], base_outs[l][2], atol=1e-6)
 
 
+def test_router_pins_prompt_route_when_continuation_matches_an_expert() -> None:
+    model = _make_dummy_model(n_layers=1, d_in=2, d_out=2)
+    expert_key, unrelated_key = torch.eye(2)
+    tier = FrozenLoRATier.from_weight_deltas(7, {0: torch.eye(2)}, [expert_key], rank=2)
+    router = KeyBankTierRouter([0], abstention_threshold=0.8)
+    router.add_tier(tier)
+    prompt = unrelated_key.reshape(1, 1, 2)
+    continuation = torch.stack([unrelated_key, expert_key]).unsqueeze(0)
+    base_prompt = model(prompt)[0]
+    base = model(continuation)[0]
+
+    router.attach(model)
+    try:
+        model(prompt)
+        with router.reuse_last_route() as decision:
+            assert decision == (None,)
+            assert torch.equal(model(continuation)[0], base)
+        assert router.n_calls == 1
+        assert torch.allclose(model(continuation)[0], base + continuation)
+        with router.reuse_last_route() as decision:
+            assert decision == (7,)
+            assert torch.allclose(model(prompt)[0], base_prompt + prompt)
+        assert router.n_calls == 2
+    finally:
+        router.detach()
+
+
+def test_functional_audit_counts_paired_regressions_and_gains() -> None:
+    from scripts.run_functional_impact import paired_arc
+
+    base = {"items": [{"correct": value} for value in [True, True, False, False, False]]}
+    edited = {"items": [{"correct": value} for value in [True, False, True, True, False]]}
+    summary = paired_arc(base, edited)
+
+    assert summary["correct_both"] == 1
+    assert summary["wrong_both"] == 1
+    assert summary["left_only_correct"] == 1
+    assert summary["right_only_correct"] == 2
+    assert summary["right_minus_left_pp"] == 20.0
+
+
 def test_layer_band_manager() -> None:
     mgr = LayerBandManager([[6, 7, 8], [9, 10, 11]])
     assert mgr.active_layers == [6, 7, 8]

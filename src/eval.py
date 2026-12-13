@@ -175,7 +175,42 @@ def eval_evicted_extinction(
     }
 
 
+def arc_question_prompt(question: ArcQuestion) -> str:
+    return f"Question: {question.question}\nAnswer:"
+
+
 @torch.no_grad()
+def score_arc_question(
+    model,
+    tokenizer,
+    question: ArcQuestion,
+    device: torch.device,
+) -> tuple[int, list[float | None]]:
+    """Return the winning choice and mean answer-token log likelihoods."""
+    prefix = arc_question_prompt(question)
+    prefix_ids = tokenizer.encode(prefix, add_special_tokens=True)
+    best_score = -1e9
+    best_idx = 0
+    scores: list[float | None] = []
+    for idx, choice in enumerate(question.choices):
+        full_ids = tokenizer.encode(f"{prefix} {choice}", add_special_tokens=True)
+        if len(full_ids) <= len(prefix_ids):
+            scores.append(None)
+            continue
+        inp = torch.tensor([full_ids], device=device, dtype=torch.long)
+        logits = model(input_ids=inp, use_cache=False).logits[0, :-1, :].float()
+        targets = inp[0, 1:]
+        log_probs = F.log_softmax(logits, dim=-1)
+        start = max(len(prefix_ids) - 1, 0)
+        choice_lp = log_probs[start:].gather(1, targets[start:].unsqueeze(1)).squeeze(1)
+        score = float(choice_lp.mean().item())
+        scores.append(score)
+        if score > best_score:
+            best_score = score
+            best_idx = idx
+    return best_idx, scores
+
+
 def eval_arc_easy(
     model,
     tokenizer,
@@ -183,30 +218,8 @@ def eval_arc_easy(
     device: torch.device,
 ) -> float:
     """Length-normalized log-likelihood multiple-choice accuracy on ARC-Easy."""
-    if not questions:
-        return 0.0
-    correct = 0
-    for q in questions:
-        prefix = f"Question: {q.question}\nAnswer:"
-        prefix_ids = tokenizer.encode(prefix, add_special_tokens=True)
-        best_score = -1e9
-        best_idx = 0
-        for idx, choice in enumerate(q.choices):
-            full_ids = tokenizer.encode(f"{prefix} {choice}", add_special_tokens=True)
-            if len(full_ids) <= len(prefix_ids):
-                continue
-            inp = torch.tensor([full_ids], device=device, dtype=torch.long)
-            logits = model(input_ids=inp, use_cache=False).logits[0, :-1, :].float()
-            targets = inp[0, 1:]
-            log_probs = F.log_softmax(logits, dim=-1)
-            start = max(len(prefix_ids) - 1, 0)
-            choice_lp = log_probs[start:].gather(1, targets[start:].unsqueeze(1)).squeeze(1)
-            score = float(choice_lp.mean().item())
-            if score > best_score:
-                best_score = score
-                best_idx = idx
-        correct += int(best_idx == q.answer_idx)
-    return correct / len(questions)
+    correct = sum(score_arc_question(model, tokenizer, q, device)[0] == q.answer_idx for q in questions)
+    return correct / len(questions) if questions else 0.0
 
 
 @torch.no_grad()

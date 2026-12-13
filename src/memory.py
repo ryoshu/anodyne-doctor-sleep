@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Sequence
 
@@ -177,6 +179,7 @@ class KeyBankTierRouter:
         self._device_key_banks: list[torch.Tensor] = []
         self._cached_device: torch.device | None = None
         self._current_routing: list[int | None] = []
+        self._pinned_routing: list[int | None] | None = None
         self.enabled: bool = True
 
         # Diagnostics
@@ -193,6 +196,16 @@ class KeyBankTierRouter:
         self.n_calls = 0
         self.n_abstained = 0
         self.n_routed_by_tier = {t.tier_id: 0 for t in self.tiers}
+
+    @contextmanager
+    def reuse_last_route(self) -> Iterator[tuple[int | None, ...]]:
+        """Hold a prompt batch's routing decisions fixed while scoring its continuations."""
+        previous = self._pinned_routing
+        self._pinned_routing = self._current_routing.copy()
+        try:
+            yield tuple(self.tiers[i].tier_id if i is not None else None for i in self._pinned_routing)
+        finally:
+            self._pinned_routing = previous
 
     def _ensure_device(self, device: torch.device) -> None:
         if self._cached_device == device and len(self._device_key_banks) == len(self.tiers):
@@ -271,7 +284,12 @@ class KeyBankTierRouter:
                     self._current_routing = []
                     return out
                 x = inp[0]
-                self._current_routing = self._route_batch(x)
+                if self._pinned_routing is None:
+                    self._current_routing = self._route_batch(x)
+                else:
+                    if len(self._pinned_routing) != x.shape[0]:
+                        raise ValueError("Continuation batch must match the pinned prompt batch")
+                    self._current_routing = self._pinned_routing
                 return self._apply_routed_delta(layer_idx, x, out)
 
             return h
@@ -297,6 +315,7 @@ class KeyBankTierRouter:
             h.remove()
         self._handles.clear()
         self._current_routing = []
+        self._pinned_routing = None
 
 
 class LayerBandManager:
