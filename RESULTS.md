@@ -143,3 +143,19 @@ The geometric prediction separates **noise** from **contractive downscaling** cl
 - **Strictly zero-memory homeostasis (`tail_shrinkage_full_weight`):** Even shrinking the live weights $W$ directly in the bottom-50% tail of $C_0$—without storing *either* $W_0$ or any per-fact traces—achieves **`WT2 = 13.25`**, **`ARC-Easy = 66.0%`**, and **`89.4%`** active-window recall.
 
 *Logs:* [isotropic_noise](results/part5_homeostasis/isotropic_noise_sleep_n0.015_B2500_seed42.json), [tail_noise](results/part5_homeostasis/tail_noise_sleep_n0.015_B2500_seed42.json), [tail_shrinkage_sleep](results/part5_homeostasis/tail_shrinkage_sleep_g0.2_B2500_seed42.json), [tail_shrinkage_full_weight](results/part5_homeostasis/tail_shrinkage_full_weight_g0.2_B2500_seed42.json)
+
+## Part 8: Held-out test of an early freeze warning
+
+All three arms completed 4,000 Llama-3.2-3B edits using facts disjoint from Part 7 and a separate panel of 200 ARC-Easy questions. The unedited model scored 72.0%. Each arm finished with three rank-256 adapters and 500 routing keys per adapter. The primary outcome was the lowest of 16 post-Sleep checkpoints.
+
+| Schedule | Freeze steps | Lowest ARC-Easy | Mean ARC-Easy | Final ARC-Easy | Oldest / latest 50 paraphrase recall |
+|---|---|---:|---:|---:|---:|
+| Fixed | 1,000 / 2,000 / 3,000 | 62.0% | 67.9% | 62.0% | 64% / 92% |
+| Original adaptive | 1,250 / 2,500 / 3,750 | **63.0%** | 66.8% | **71.5%** | 52% / 86% |
+| Calibrated KL warning | 750 / 1,500 / 2,250 | **63.0%** | **68.8%** | 64.5% | **70% / 96%** |
+
+Calibration selected current clean-text KL at a threshold of 0.12819, with 77.8% balanced accuracy across 24 development intervals. A high-loss interval meant at least nine previously correct answers becoming wrong at the next checkpoint. On the held-out fixed arm the warning got four of eight forecasts right, with two in each confusion-matrix cell and 50% balanced accuracy.
+
+The warning raised the minimum by one percentage point over fixed timing and tied the original trigger. All three arms scored 63.0% at edit 750, before the first warning freeze. The warning used its final freeze at edit 2,250, leaving 1,750 edits in the active buffer. Its final clean-text KL was 0.369 versus 0.052 for the original trigger, which froze last at edit 3,750. This run shows a trade-off between average accuracy, final accuracy, and sampled recall. It evaluates one new edit stream and one 200-question panel.
+
+The completed local run is under `results/part8_warning_trigger/retry/B4000_seed45`. Use its `summary.json` and three arm logs for the checkpoint and question-level data.

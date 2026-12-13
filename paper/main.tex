@@ -55,6 +55,8 @@ At 2,500 edits, shrinking the low-variance component of the accumulated weight c
 When expiry is undesirable, we freeze the accumulated weight change as a low-rank adapter and route prompts to it using stored activation keys. On Llama, threshold-triggered expansion used three frozen adapters plus one active buffer and ended at 11.78 perplexity against an unedited baseline of 11.27. Recall ranged from 68\% to 94\% across five sampled cohorts. Gemma-2-2B showed a similar fluency benefit through 2,500 edits with the same thresholds. The experiments show how conditioning of future writes, general fluency, and retention of earlier edits can diverge.
 
 In a paired audit after 4,000 Llama edits, routing scored 69\% on 200 unrelated ARC-Easy questions, compared with 46\% under continued dense editing and 71\% for the unedited model. At matched final adapter and key budgets, adaptive freezing finished 1.8 percentage points ahead of fixed freezing on average over three permutations of the same facts. The relative depth of the intermediate accuracy dips varied by order.
+
+On a new edit stream and question panel, a calibrated KL warning tied the original trigger on the lowest ARC-Easy checkpoint (63\%) and improved mean accuracy and sampled paraphrase recall. It finished at 64.5\% compared with 71.5\% under the original trigger. Its held-out forecast achieved 50\% balanced accuracy over eight eligible intervals.
 \end{abstract}
 
 \section{Introduction and Research Questions}
@@ -69,6 +71,7 @@ Expiry raises two questions about the same edit. Does removing its contribution 
   \item[RQ3 (Expansion).] How do threshold-triggered routed adapters compare with disjoint layer bands and a fixed expansion schedule? Which findings carry over to Gemma-2-2B?
   \item[RQ4 (Trace-free fluency recovery).] How do noise and tail shrinkage affect fluency, active recall, and stale recall when the editor omits stored per-edit weight updates?
   \item[RQ5 (Functional preservation).] Which unrelated answers change under dense and routed editing? How does freeze timing affect those answers at a matched final memory budget?
+  \item[RQ6 (Early warning).] Can a calibrated drift signal anticipate answer regressions and improve the lowest checkpoint on held-out data?
 \end{description}
 
 \paragraph{Related work.}
@@ -329,6 +332,32 @@ Part 7 compared fixed freezes at 1,000, 2,000, and 3,000 edits with the KL and s
 \paragraph{Exploratory warning signals.}
 For transitions without a freeze, we correlated current metrics with the number of initially correct answers that turned wrong at the following checkpoint. Across the six trajectories, Spearman correlations ranged from $-0.43$ to $0.23$ for current question-level regressions and from $-0.30$ to $0.66$ for clean-text KL. These associations motivate a prospective test with disjoint edit facts and held-out evaluation questions.
 
+\subsection{RQ6: A Held-Out Test of the Early Freeze Warning}
+
+Part 8 used the three fixed schedules from Part 7 for calibration. We considered checkpoints with at least 500 active edits and a subsequent checkpoint before any intervening freeze. The outcome counted questions that the unedited model and the current checkpoint answered correctly and the next checkpoint answered incorrectly. The upper quartile of this count defined a high-loss interval, with a cutoff of nine questions. Across 24 eligible development intervals, six met this cutoff. We selected the score and threshold that maximized in-sample balanced accuracy. The candidates were current clean-text KL and current KL plus its positive change since the previous checkpoint within the same buffer. Current KL at 0.12819 achieved 77.8\% balanced accuracy on the development intervals.
+
+We locked the rule before evaluating 4,000 new CounterFact facts disjoint from the development facts and a separate 200-question ARC-Easy panel. The unedited model scored 72.0\% on this panel. Fixed timing, the original KL or spectral trigger, and the calibrated warning used the same edit order and C4 batches. Each arm ended with three rank-256 frozen adapters and 500 sampled keys per adapter. The primary outcome was the lowest sampled ARC-Easy accuracy among the 16 post-Sleep checkpoints.
+
+\begin{table}[!htbp]
+  \centering
+  \small
+  \begin{tabular}{lrrrrr}
+    \toprule
+    & \multicolumn{3}{c}{ARC-Easy} & \multicolumn{2}{c}{Paraphrase recall} \\
+    \cmidrule(lr){2-4}\cmidrule(lr){5-6}
+    Schedule & Lowest & Mean & Final & First 50 & Latest 50 \\
+    \midrule
+    Fixed & 62.0\% & 67.9\% & 62.0\% & 64\% & 92\% \\
+    Original adaptive & 63.0\% & 66.8\% & 71.5\% & 52\% & 86\% \\
+    Calibrated warning & 63.0\% & 68.8\% & 64.5\% & 70\% & 96\% \\
+    \bottomrule
+  \end{tabular}
+  \caption{Part 8 on one held-out Llama stream. Paraphrase recall measures first-answer-token accuracy at the final checkpoint.}
+  \label{tab:warning}
+\end{table}
+
+The warning raised the sampled minimum by one percentage point over fixed timing and tied the original trigger (Table~\ref{tab:warning}). All arms reached 63.0\% at edit 750, measured just before the warning arm's first freeze. The warning froze at 750, 1,500, and 2,250. The original trigger froze at 1,250, 2,500, and 3,750, with the spectral ratio triggering the first two freezes and KL triggering the third. At the endpoint the warning had processed 1,750 writes since its final freeze and had clean-text KL of 0.369. The original trigger had processed 250 writes and had KL of 0.052. The warning improved sampled paraphrase recall in both cohorts relative to both baselines and finished seven percentage points below the original trigger on ARC-Easy. On the fixed arm's eight eligible test intervals, the forecast yielded two true positives, two false positives, two true negatives, and two false negatives, for 50\% balanced accuracy.
+
 \section{Limitations and Future Work}
 
 \paragraph{Selective expiry.}
@@ -338,7 +367,7 @@ The first-cohort audit measures one 50-prompt sample. A stronger test follows se
 The logged pre-merge perturbations at the final checkpoint averaged 9.9\% of the current weight norm for delta shrinkage and 12.4\% for full-weight shrinkage. Both noise arms used 1.5\%. The comparison therefore varies both update rule and perturbation size. Match the removed Frobenius norm with uniform delta shrinkage and hold the edit stream and C4 Sleep budget fixed to isolate the contribution of the tail projection. A longer horizon would test whether the nearly flat delta norm over the last three checkpoints persists.
 
 \paragraph{Scaling and external baselines.}
-The main ablations use one seed per condition. The matched-budget comparison uses three orders of one fact pool and the same ARC-Easy panel. Evaluation after every 250 edits gives sampled minima; it can miss shorter dips. A stronger test uses disjoint fact streams across model families or temporal updates from WikiBigEdit \citep{thede2025wikibigedit}. Compare retention with independently tuned dense editors and compact retrieval baselines, and report worst-cohort recall, routing errors, memory, and latency. Vary the window size and total stream length to test whether the post-Sleep fluency floor holds beyond the observed horizon.
+The main ablations use one seed per condition. The matched-budget comparison uses three orders of one fact pool and the same ARC-Easy panel. The warning evaluation uses one new stream and one held-out panel, with eight eligible forecasting intervals. The estimate of forecasting accuracy is correspondingly coarse. Evaluation after every 250 edits can miss shorter dips. A stronger test uses additional disjoint fact streams across model families or temporal updates from WikiBigEdit \citep{thede2025wikibigedit}. Compare retention with independently tuned dense editors and compact retrieval baselines, and report worst-cohort recall, routing errors, memory, and latency. Vary the window size and total stream length to test whether the post-Sleep fluency floor holds beyond the observed horizon.
 
 \paragraph{Editing-time and inference-time storage.}
 The rolling window bounds successfully retired full-downdate key and trace storage between sweeps. Damped residual constraints can accumulate. The dense preconditioner scales quadratically with the input width, even when the window is fixed. Routed expansion adds model factors and keys, and gives a storage--retention trade-off over the measured horizon. Appendix~\ref{app:memory} gives the relevant storage sizes.
@@ -348,6 +377,8 @@ The rolling window bounds successfully retired full-downdate key and trace stora
 Removing expired geometric constraints kept the directions of new edits comparatively stable. Both stored-trace subtraction and tail shrinkage produced much flatter fluency trajectories. Tail shrinkage of the accumulated delta gave the lowest perplexity in the rolling-window comparison at 2,500 edits, while trace subtraction gave better restoration on expired prompts. For streams that retain old edits, routing compressed blocks preserved low perplexity and broad sampled recall over two tested horizons, with uneven retention by cohort. These results motivate evaluating fluent continual editing, selective expiry, and durable retention as distinct outcomes.
 
 At matched final storage, the effect of adaptive freezing on unrelated question accuracy depended on edit order and on whether accuracy was measured at the endpoint or during editing. The paired audits expose regressions even when aggregate accuracy stays flat.
+
+On held-out data, lowering the clean-text KL threshold moved all three freezes earlier and improved sampled paraphrase recall. The lowest ARC-Easy checkpoint matched the original trigger, the endpoint was lower, and forecasting balanced accuracy was 50\%. These results leave open how to allocate freezes to protect both performance during editing and the final model.
 
 \appendix
 \section{Reproducibility and Checkpoint Audits}
@@ -403,6 +434,7 @@ uv run python scripts/run_homeostasis_sleep.py \
   --n-edits 2500 --window-k 1000
 uv run python -m scripts.run_functional_impact
 uv run python -m scripts.run_freeze_timing
+uv run python -m scripts.run_warning_trigger
 uv run python scripts/make_figures.py
 uv run python paper/plot_homeostasis.py
 tectonic paper/main.tex

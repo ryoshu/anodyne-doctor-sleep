@@ -23,9 +23,11 @@ All four arms ran to `B = 2,500`, `K = 1,000` on Llama-3.2-3B (same edit order, 
 2. Replay a small set of matched streams with the audited facts omitted. Compare their output distributions with the evicted runs to test whether residual recall reflects the original edit or subsequent updates.
 3. If tail shrinkage improves the trade-off, compare it with uniform delta shrinkage at the same removed Frobenius norm and the same C4 Sleep budget. If stale and active recall decline together, test tail shrinkage constrained to preserve the retained activation keys.
 
-## 3. Test the capacity trigger
+## 3. Test what makes a freeze useful
 
-All five recorded routed expansions across Llama and Gemma fired on KL under a rule that checks KL first. Llama expanded every 1,250 edits, and its oldest sampled era finished at 68% recall. Compare KL-only, Wake spectral-ratio-only, and fixed schedules with matched tier count, rank, and key-bank budget. Vary edit order and stream difficulty. Report worst-era recall, routing errors, memory, and latency. Vary edited width, layer placement, and update budget independently before making a scaling-law claim. [Llama routed log](results/part3_neurogenesis/routed_neurogenesis_B4000_seed42.json), [Gemma routed log](results/part4_gemma_rep/routed_neurogenesis_B2500_seed42.json)
+Part 7 found that the relative performance of fixed and adaptive timing varied across three orders of the same facts. In Part 8, the calibrated warning used all three freezes by edit 2,250 and left 1,750 edits in the final active buffer. It tied the original trigger on worst-checkpoint ARC-Easy, improved recall on the sampled paraphrases, and finished seven points lower on ARC-Easy. Its forecast reached 50% balanced accuracy on the eight eligible intervals in the held-out fixed arm. [Part 8 results](RESULTS.md#part-8-held-out-test-of-an-early-freeze-warning)
+
+To test the role of budget allocation, compare the warning with a policy that reserves a late freeze, holding adapter rank and key count fixed. Use additional disjoint streams and evaluation questions. Report the lowest and average checkpoint accuracy, endpoint accuracy, recall by cohort, and the number of eligible forecasting intervals. Track the spectral ratio separately from KL, since the original trigger used it for two of the three Part 8 freezes.
 
 ## 4. Research to cite
 
